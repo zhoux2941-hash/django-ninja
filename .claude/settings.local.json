@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_router_reuse.py tests/test_auth_inheritance_routers.py tests/test_auth_routers.py tests/test_inheritance_routers.py tests/test_router_add_router.py tests/test_router_defaults.py -q)",
+      "Bash(python -m pytest tests/ -q)",
+      "Bash(ruff format:*)",
+      "Bash(ruff check:*)",
+      "Bash(mypy ninja/router.py)",
+      "Bash(mypy ninja:*)"
+    ]
+  }
+}

@@ -12,8 +12,10 @@ These tests verify that:
 import pytest
 
 from ninja import NinjaAPI, Router
+from ninja.constants import NOT_SET
 from ninja.errors import ConfigError
 from ninja.operation import Operation, PathView
+from ninja.security import APIKeyQuery
 from ninja.testing import TestClient
 
 
@@ -620,16 +622,24 @@ class TestRouterAddRouterStringImport:
     """Test Router.add_router() with string import path."""
 
     def test_add_router_direct(self):
-        """Router.add_router() should accept Router instance."""
+        """Router.add_router() stores mount config without mutating the child."""
         parent = Router()
         child = Router()
         parent.add_router("/test", child)
 
         assert len(parent._routers) == 1
-        _, added_child, mount_tags = parent._routers[0]
+        prefix, added_child, mount_auth, mount_throttle, mount_tags = parent._routers[0]
+        assert prefix == "/test"
         assert isinstance(added_child, Router)
         assert added_child is child
-        assert mount_tags is None  # No tags specified in add_router
+        # Nothing was passed to add_router(), so the mount record carries the
+        # "unset" sentinels and the child template is left completely pristine.
+        assert mount_auth is NOT_SET
+        assert mount_throttle is NOT_SET
+        assert mount_tags is None
+        assert child.auth is NOT_SET
+        assert child.throttle is NOT_SET
+        assert child.tags is None
 
 
 class TestBuildRoutersEdgeCases:
@@ -791,11 +801,19 @@ class TestRouterAddRouterWithThrottle:
 
         parent.add_router("/child", child, throttle=TestThrottle())
 
-        # Verify throttle was set on child
-        assert child.throttle is not None
+        # Mount-level throttle must NOT be written onto the child template -
+        # the template stays reusable (clean) across any other mounts.
+        assert child.throttle is NOT_SET
 
         api = NinjaAPI(urls_namespace="throttle-add-router-test")
         api.add_router("", parent)
+        _ = api.urls
+
+        # ...but the throttle IS applied to this mount's bound operations.
+        child_bound = next(b for b in api._get_bound_routers() if b.template is child)
+        for path_view in child_bound.path_operations.values():
+            for op in path_view.operations:
+                assert len(op.throttle_objects) == 1
 
         client = TestClient(api)
         response = client.get("/child/test")
@@ -841,3 +859,186 @@ class TestDecorateViewMultipleCalls:
         # Both decorators should be called
         assert "deco1" in calls
         assert "deco2" in calls
+
+
+class _KeyAuth(APIKeyQuery):
+    def __init__(self, secret):
+        self.secret = secret
+        super().__init__()
+
+    def authenticate(self, request, key):
+        if key == self.secret:
+            return key
+
+
+class _AllowThrottle:
+    """Minimal throttle that always allows (avoids importing BaseThrottle twice)."""
+
+    def allow_request(self, request):
+        return True
+
+    def wait(self):
+        return None
+
+
+class TestMountConfigIsolation:
+    """
+    Regression tests: mounting the SAME router template more than once must keep
+    each mount's auth/throttle/tags fully isolated. The mount-level configuration
+    must never be written back onto the shared Router template (which previously
+    caused the last mount to override earlier mounts and produced unstable OpenAPI).
+    """
+
+    def test_reused_router_auth_isolated_between_parents(self):
+        """Same child router under two parents: each mount keeps its own auth."""
+        shared = Router()
+
+        @shared.get("/ping")
+        def ping(request):
+            return request.auth
+
+        parent_a = Router()
+        parent_a.add_router("/s", shared, auth=_KeyAuth("aaa"))
+        parent_b = Router()
+        parent_b.add_router("/s", shared, auth=_KeyAuth("bbb"))
+
+        api = NinjaAPI(urls_namespace="reuse-nested-auth")
+        api.add_router("/a", parent_a)
+        api.add_router("/b", parent_b)
+
+        client = TestClient(api)
+        # The second mount's auth must NOT drag the first mount off course.
+        assert client.get("/a/s/ping?key=aaa").status_code == 200
+        assert client.get("/a/s/ping?key=bbb").status_code == 401
+        assert client.get("/b/s/ping?key=bbb").status_code == 200
+        assert client.get("/b/s/ping?key=aaa").status_code == 401
+
+        # The shared template is left pristine and stays reusable.
+        assert shared.auth is NOT_SET
+
+    def test_reused_router_tags_isolated_in_openapi(self):
+        """Same child router under two parents: OpenAPI tags are per-mount + stable."""
+        shared = Router()
+
+        @shared.get("/thing")
+        def thing(request):
+            return {"ok": True}
+
+        parent_a = Router()
+        parent_a.add_router("/s", shared, tags=["alpha"])
+        parent_b = Router()
+        parent_b.add_router("/s", shared, tags=["beta"])
+
+        api = NinjaAPI(urls_namespace="reuse-nested-tags")
+        api.add_router("/a", parent_a)
+        api.add_router("/b", parent_b)
+
+        schema = api.get_openapi_schema(path_prefix="")
+        assert schema["paths"]["/a/s/thing"]["get"]["tags"] == ["alpha"]
+        assert schema["paths"]["/b/s/thing"]["get"]["tags"] == ["beta"]
+
+        # Building the schema twice must yield identical tags (no order-dependent
+        # mutation of shared state).
+        schema2 = api.get_openapi_schema(path_prefix="")
+        assert schema2["paths"]["/a/s/thing"]["get"]["tags"] == ["alpha"]
+        assert schema2["paths"]["/b/s/thing"]["get"]["tags"] == ["beta"]
+
+        assert shared.tags is None
+
+    def test_same_router_mounted_twice_directly_isolated(self):
+        """Same router mounted twice on one API with url_name_prefix + tags."""
+        shared = Router()
+
+        @shared.get("/items")
+        def list_items(request):
+            return [{"ok": True}]
+
+        api = NinjaAPI(urls_namespace="multi-mount-combo")
+        api.add_router("/admin", shared, tags=["admin"], url_name_prefix="admin")
+        api.add_router("/public", shared, tags=["public"], url_name_prefix="public")
+
+        client = TestClient(api)
+        assert client.get("/admin/items").status_code == 200
+        assert client.get("/public/items").status_code == 200
+
+        # OpenAPI tags are per-mount and stable.
+        schema = api.get_openapi_schema(path_prefix="")
+        assert schema["paths"]["/admin/items"]["get"]["tags"] == ["admin"]
+        assert schema["paths"]["/public/items"]["get"]["tags"] == ["public"]
+
+        # url_name_prefix yields distinct, prefixed URL names per mount.
+        names = set()
+        for bound in api._get_bound_routers():
+            if bound.template is shared:
+                names.update(pattern.name for pattern in bound.urls_paths(bound.prefix))
+        assert "admin_list_items" in names
+        assert "public_list_items" in names
+
+        assert shared.tags is None
+
+    def test_nested_router_reused_with_url_name_prefix(self):
+        """A parent containing a nested child, mounted twice with url_name_prefix."""
+        leaf = Router()
+
+        @leaf.get("/leaf")
+        def leaf_op(request):
+            return {"ok": True}
+
+        branch = Router()
+
+        @branch.get("/branch")
+        def branch_op(request):
+            return {"ok": True}
+
+        branch.add_router("/deep", leaf)
+
+        api = NinjaAPI(urls_namespace="nested-reuse-prefix")
+        api.add_router("/x", branch, url_name_prefix="x")
+        api.add_router("/y", branch, url_name_prefix="y")
+
+        client = TestClient(api)
+        # Every nested endpoint is reachable under both mounts.
+        assert client.get("/x/branch").status_code == 200
+        assert client.get("/x/deep/leaf").status_code == 200
+        assert client.get("/y/branch").status_code == 200
+        assert client.get("/y/deep/leaf").status_code == 200
+
+        # url_name_prefix is applied to nested routers' operations too.
+        names = set()
+        for bound in api._get_bound_routers():
+            for pattern in bound.urls_paths(bound.prefix):
+                if pattern.name:
+                    names.add(pattern.name)
+        assert {"x_branch_op", "x_leaf_op", "y_branch_op", "y_leaf_op"} <= names
+
+    def test_mount_config_does_not_leak_into_template(self):
+        """Auth + throttle + tags passed to add_router stay off the template."""
+        shared = Router()
+
+        @shared.get("/z")
+        def z(request):
+            return {"ok": True}
+
+        auth = _KeyAuth("zzz")
+        throttle = _AllowThrottle()
+        tags = ["zmount"]
+
+        parent = Router()
+        parent.add_router("/s", shared, auth=auth, throttle=throttle, tags=tags)
+
+        api = NinjaAPI(urls_namespace="no-leak")
+        api.add_router("/p", parent)
+        _ = api.urls  # force the full build + freeze
+
+        # Template is completely untouched.
+        assert shared.auth is NOT_SET
+        assert shared.throttle is NOT_SET
+        assert shared.tags is None
+
+        # The mount-level config lives on the mount record instead.
+        prefix, mounted, m_auth, m_throttle, m_tags = parent._routers[0]
+        assert prefix == "/s"
+        assert mounted is shared
+        assert m_auth is auth
+        assert m_throttle is throttle
+        assert m_tags == tags

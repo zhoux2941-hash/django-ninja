@@ -211,13 +211,17 @@ class Router:
         self.exclude_none = exclude_none
 
         self.path_operations: Dict[str, PathView] = {}
-        self._routers: List[Tuple[str, Router, Optional[List[str]]]] = []
+        # Each entry is (prefix, child_router, mount_auth, mount_throttle, mount_tags).
+        # Mount-level auth/throttle/tags are stored here per mount and are NEVER
+        # written back onto the child template, so the same Router can be mounted
+        # multiple times (here or on another API) with independent configuration.
+        self._routers: List[Tuple[str, Router, Any, Any, Optional[List[str]]]] = []
         self._decorators: List[Tuple[Callable, DecoratorMode]] = []
 
     def _freeze(self) -> None:
         """Mark router as frozen - no more modifications allowed."""
         self._frozen = True
-        for _, child_router, _ in self._routers:
+        for _, child_router, *_ in self._routers:
             child_router._freeze()
 
     def _check_not_frozen(self) -> None:
@@ -588,15 +592,13 @@ class Router:
             router = import_string(router)
             assert isinstance(router, Router)
 
-        # Store child router with its mount-time configuration
-        # Auth/throttle are stored on the child router template,
-        # but tags from add_router are stored separately to distinguish from Router(tags=...)
-        if auth != NOT_SET:
-            router.auth = auth
-        if throttle != NOT_SET:
-            router.throttle = throttle
-        # Store as (prefix, router, tags) - tags here are mount-level overrides
-        self._routers.append((prefix, router, tags))
+        # Store the child router together with its mount-level configuration.
+        # IMPORTANT: auth/throttle/tags are kept on the mount record only - they are
+        # deliberately NOT assigned onto the child template. Mutating the template
+        # would leak this mount's settings into every other mount of the same router
+        # (e.g. the last add_router call's auth/tags would override earlier mounts),
+        # which is exactly what we must avoid to keep templates reusable.
+        self._routers.append((prefix, router, auth, throttle, tags))
 
     def add_decorator(
         self,
@@ -666,18 +668,47 @@ class Router:
 
         # Build mounts for child routers
         child_mounts: List[RouterMount] = []
-        for child_prefix, child_router, child_mount_tags in self._routers:
+        for (
+            child_prefix,
+            child_router,
+            child_mount_auth,
+            child_mount_throttle,
+            child_mount_tags,
+        ) in self._routers:
             child_path = normalize_path("/".join((prefix, child_prefix))).lstrip("/")
+
+            # Mount-level auth/throttle from this add_router() call take precedence
+            # over the inherited cascade and propagate down to the child's
+            # descendants - mirroring NinjaAPI.add_router(auth=...) inheritance, but
+            # without ever mutating the child template.
+            eff_child_auth = (
+                child_mount_auth if child_mount_auth is not NOT_SET else child_auth
+            )
+            eff_child_throttle = (
+                child_mount_throttle
+                if child_mount_throttle is not NOT_SET
+                else child_throttle
+            )
+
             mounts = child_router.build_routers(
                 child_path,
                 child_decorators,
-                child_auth,
-                child_throttle,
+                eff_child_auth,
+                eff_child_throttle,
                 child_tags,
             )
-            # Apply mount-level tags override to the first mount (the child router itself)
-            if mounts and child_mount_tags is not None:
-                mounts[0].tags = child_mount_tags
+
+            # Apply mount-level overrides to the first mount (the child router
+            # itself) so they win over the child template's own settings for the
+            # child's own operations.
+            first_child_mount = mounts[0]
+            if child_mount_auth is not NOT_SET:
+                first_child_mount.auth = child_mount_auth
+            if child_mount_throttle is not NOT_SET:
+                first_child_mount.throttle = child_mount_throttle
+            if child_mount_tags is not None:
+                first_child_mount.tags = child_mount_tags
+
             child_mounts.extend(mounts)
 
         return [mount, *child_mounts]
