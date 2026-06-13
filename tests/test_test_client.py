@@ -4,6 +4,7 @@ from http import HTTPStatus
 from unittest import mock
 
 import pytest
+from django.test import RequestFactory
 from django.utils import timezone
 
 from ninja import NinjaAPI, Router
@@ -215,3 +216,94 @@ def test_async_client_methods_are_coroutines():
     assert inspect.iscoroutinefunction(async_client.patch)
     assert inspect.iscoroutinefunction(async_client.delete)
     assert inspect.iscoroutinefunction(async_client.request)
+
+
+# ---------------------------------------------------------------------------
+# Regression tests: the test client must assemble the request the same way the
+# real Django request layer does. Each test below previously PASSED with a wrong
+# value (false positive) because the request was a ``Mock(spec=HttpRequest)``
+# with hand-assembled META/headers. They now assert parity with a genuine
+# ``RequestFactory`` request (the real WSGIRequest construction path).
+# ---------------------------------------------------------------------------
+
+
+def test_content_type_matches_real_request():
+    # Content-Type sent as a header must land in META["CONTENT_TYPE"] (Django
+    # special-cases it) and populate request.content_type -- NOT HTTP_CONTENT_TYPE.
+    # Previously content_type was an unset (truthy) Mock / AttributeError.
+    real = RequestFactory().post(
+        "/x", data='{"k":"v"}', content_type="application/json"
+    )
+    req = client._build_request(
+        "POST",
+        "/x",
+        {},
+        {"body": '{"k":"v"}', "headers": {"Content-Type": "application/json"}},
+    )
+    assert req.content_type == real.content_type == "application/json"
+    assert (
+        req.META.get("CONTENT_TYPE")
+        == real.META.get("CONTENT_TYPE")
+        == "application/json"
+    )
+    assert "HTTP_CONTENT_TYPE" not in req.META
+
+
+def test_encoding_is_none_not_mock():
+    # A real request has request.encoding == None; the Mock returned a truthy
+    # Mock object, so ``if request.encoding:`` was a false positive.
+    req = client._build_request("GET", "/x", {}, {})
+    assert req.encoding is None
+
+
+def test_header_casing_matches_real_request():
+    # Headers must be normalised to upper-cased HTTP_* META keys exactly like
+    # Django. Previously "X-Forwarded-For" became META["HTTP_X-Forwarded-For"]
+    # (dash kept, not upper-cased), so META.get("HTTP_X_FORWARDED_FOR") missed.
+    headers = {"X-Forwarded-For": "1.2.3.4", "x-custom": "hi"}
+    real = RequestFactory().get("/x", headers=headers)
+    req = client._build_request("GET", "/x", {}, {"headers": dict(headers)})
+    assert (
+        req.META.get("HTTP_X_FORWARDED_FOR")
+        == real.META.get("HTTP_X_FORWARDED_FOR")
+        == "1.2.3.4"
+    )
+    assert req.META.get("HTTP_X_CUSTOM") == real.META.get("HTTP_X_CUSTOM") == "hi"
+    assert req.headers["X-Custom"] == "hi"
+
+
+def test_form_post_populates_body_and_post():
+    # A real form POST has both a non-empty (multipart) body AND a parsed POST.
+    # Previously request.body stayed b"" while POST was stuffed directly, so any
+    # code reading request.body for a form post saw an empty body.
+    req = client._build_request("POST", "/x", {"a": "1", "b": "2"}, {})
+    assert req.body  # non-empty multipart bytes (was b"")
+    assert req.content_type == "multipart/form-data"
+    assert req.POST.dict() == {"a": "1", "b": "2"}
+
+
+def test_throttle_reads_x_forwarded_for_from_header():
+    # End-to-end proof: ninja throttling keys on request.META["HTTP_X_FORWARDED_FOR"]
+    # (throttling.py get_ident). Sending the IP via a real header must therefore
+    # give each client IP its own rate-limit bucket. On the old client the header
+    # never reached that META key, so every IP collapsed onto REMOTE_ADDR and the
+    # third request (a different IP) was wrongly throttled.
+    from django.core.cache import cache
+
+    from ninja.throttling import AnonRateThrottle
+
+    cache.clear()
+    th = AnonRateThrottle("1/s")
+    th.timer = lambda: 0  # freeze time so the 1/s window never resets
+
+    api = NinjaAPI(throttle=[th])
+
+    @api.get("/t")
+    def t(request):
+        return "ok"
+
+    c = TestClient(api)
+    assert c.get("/t", headers={"X-Forwarded-For": "10.0.0.1"}).status_code == 200
+    assert c.get("/t", headers={"X-Forwarded-For": "10.0.0.1"}).status_code == 429
+    # Different client IP -> independent bucket -> allowed.
+    assert c.get("/t", headers={"X-Forwarded-For": "10.0.0.2"}).status_code == 200

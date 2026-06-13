@@ -6,7 +6,10 @@ from unittest.mock import Mock
 from urllib.parse import urljoin
 
 from django.http import QueryDict, StreamingHttpResponse
-from django.http.request import HttpHeaders, HttpRequest
+from django.http.request import HttpRequest
+from django.test import RequestFactory
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from django.utils.datastructures import MultiValueDict
 
 from ninja import NinjaAPI, Router
 from ninja.responses import NinjaJSONEncoder
@@ -85,7 +88,7 @@ class NinjaClientBase:
         data: Optional[Dict] = None,
         json: Any = None,
         **request_params: Any,
-    ) -> Tuple[Callable, Mock, Dict]:
+    ) -> Tuple[Callable, HttpRequest, Dict]:
         if json is not None:
             request_params["body"] = json_dumps(json, cls=NinjaJSONEncoder)
         if data is None:
@@ -131,7 +134,7 @@ class NinjaClientBase:
 
     def _resolve(
         self, method: str, path: str, data: Dict, request_params: Any
-    ) -> Tuple[Callable, Mock, Dict]:
+    ) -> Tuple[Callable, HttpRequest, Dict]:
         url_path = path.split("?")[0].lstrip("/")
         for url in self.urls:
             match = url.resolve(url_path)
@@ -143,20 +146,131 @@ class NinjaClientBase:
 
     def _build_request(
         self, method: str, path: str, data: Dict, request_params: Any
-    ) -> Mock:
-        request = Mock(spec=HttpRequest)
-        request.method = method
-        request.path = path
-        request.body = b""
-        request.COOKIES = {}
-        request._dont_enforce_csrf_checks = True
-        request.is_secure.return_value = False
-        request.build_absolute_uri = build_absolute_uri
+    ) -> HttpRequest:
+        # Build the request envelope through Django's own request-construction
+        # path (RequestFactory) so META, headers, content_type, body, encoding and
+        # scheme match a real WSGIRequest. ninja-specific extras are layered on top.
+        headers: Dict[str, str] = dict(request_params.pop("headers", {}))
+        cookies: Dict[str, str] = request_params.pop("COOKIES", {})
+        meta_override: Dict[str, Any] = request_params.pop("META", {})
+        files_override = request_params.pop("FILES", None)
+        query_params = request_params.pop("query_params", None)
+        content_type: Optional[str] = request_params.pop("content_type", None)
+        has_body = "body" in request_params
+        explicit_body = request_params.pop("body", None)
+        has_user = "user" in request_params
+        user = request_params.pop("user", None)
 
-        request.auth = None
-        request.session = {}
-        request.user = Mock()
-        if "user" not in request_params:
+        # --- path + query string ---
+        if "?" in path:
+            path_only, query_string = path.split("?", 1)
+        else:
+            path_only, query_string = path, ""
+            if query_params:
+                qd = QueryDict(mutable=True)
+                for k, v in query_params.items():
+                    if isinstance(v, list):
+                        for item in v:
+                            qd.appendlist(k, item)
+                    else:
+                        qd[k] = v
+                query_string = qd.urlencode()
+        full_path = f"{path_only}?{query_string}" if query_string else path_only
+
+        # --- Content-Type is special-cased by Django (META["CONTENT_TYPE"]) ---
+        for hkey in list(headers):
+            if hkey.lower() == "content-type":
+                if content_type is None:
+                    content_type = headers[hkey]
+                headers.pop(hkey)
+
+        # --- body + content type ---
+        form_post: Optional[QueryDict] = None
+        body_bytes: Optional[Union[str, bytes]] = None
+        if has_body:
+            body_bytes = explicit_body
+            if content_type is None:
+                content_type = "application/json"
+        elif isinstance(data, (str, bytes)):
+            body_bytes = data
+            if content_type is None:
+                content_type = "application/octet-stream"
+        elif isinstance(data, QueryDict) and data:
+            form_post = data
+            body_bytes = encode_multipart(BOUNDARY, data)
+            if content_type is None:
+                content_type = MULTIPART_CONTENT
+        elif isinstance(data, dict) and data:
+            form_post = QueryDict(mutable=True)
+            for k, v in data.items():
+                if isinstance(v, (list, tuple)):
+                    for item in v:
+                        form_post.appendlist(k, item)
+                else:
+                    form_post[k] = v
+            body_bytes = encode_multipart(BOUNDARY, form_post)
+            if content_type is None:
+                content_type = MULTIPART_CONTENT
+
+        if isinstance(body_bytes, str):
+            body_bytes = body_bytes.encode("utf-8")
+
+        # --- construct the genuine request ---
+        factory = RequestFactory()
+        if body_bytes is not None:
+            request = factory.generic(
+                method,
+                full_path,
+                data=body_bytes,
+                content_type=content_type,
+                headers=headers,
+            )
+        else:
+            request = factory.generic(method, full_path, headers=headers)
+
+        # --- POST / FILES: set the backing attrs so the lazy stream parser never
+        # runs (FILES has no public setter; this also avoids RawPostDataException) ---
+        if form_post is not None:
+            request._post = form_post  # type: ignore[attr-defined]
+            request._files = MultiValueDict()  # type: ignore[attr-defined]
+        if files_override is not None:
+            if isinstance(files_override, MultiValueDict):
+                request._files = files_override  # type: ignore[attr-defined]
+            else:
+                mvd: MultiValueDict = MultiValueDict()
+                for k, v in files_override.items():
+                    if isinstance(v, (list, tuple)):
+                        mvd.setlist(k, list(v))
+                    else:
+                        mvd.appendlist(k, v)
+                request._files = mvd  # type: ignore[attr-defined]
+            if not hasattr(request, "_post"):
+                request._post = QueryDict()  # type: ignore[attr-defined]
+
+        # --- META overrides (e.g. REMOTE_ADDR for ip-based auth/throttling) ---
+        if meta_override:
+            request.META.update(meta_override)
+
+        # --- ninja extras ---
+        # RequestFactory always injects an (often empty) HTTP_COOKIE; keep the
+        # Cookie header consistent with the supplied cookies (and absent if none).
+        request.COOKIES = dict(cookies)
+        if cookies:
+            request.META["HTTP_COOKIE"] = "; ".join(
+                f"{k}={v}" for k, v in cookies.items()
+            )
+        else:
+            request.META.pop("HTTP_COOKIE", None)
+        request.__dict__.pop("headers", None)  # rebuild headers from updated META
+        request._dont_enforce_csrf_checks = True  # type: ignore[attr-defined]
+        request.build_absolute_uri = build_absolute_uri  # type: ignore[method-assign]
+        request.auth = None  # type: ignore[attr-defined]
+        request.session = {}  # type: ignore[assignment]
+
+        if has_user:
+            request.user = user
+        else:
+            request.user = Mock()
             request.user.is_authenticated = False
             request.user.is_staff = False
             request.user.is_superuser = False
@@ -166,54 +280,17 @@ class NinjaClientBase:
 
         request.auser = _auser
 
-        request.META = request_params.pop("META", {"REMOTE_ADDR": "127.0.0.1"})
-        request.FILES = request_params.pop("FILES", {})
-
-        request.META.update({
-            f"HTTP_{k.replace('-', '_')}": v
-            for k, v in request_params.pop("headers", {}).items()
-        })
-
-        request.headers = HttpHeaders(request.META)
-
-        if isinstance(data, QueryDict):
-            request.POST = data
-        else:
-            request.POST = QueryDict(mutable=True)
-
-            if isinstance(data, (str, bytes)):
-                request_params["body"] = data
-            elif data:
-                for k, v in data.items():
-                    request.POST[k] = v
-
-        if "?" in path:
-            request.GET = QueryDict(path.split("?")[1])
-        else:
-            query_params = request_params.pop("query_params", None)
-            if query_params:
-                query_dict = QueryDict(mutable=True)
-                for k, v in query_params.items():
-                    if isinstance(v, list):
-                        for item in v:
-                            query_dict.appendlist(k, item)
-                    else:
-                        query_dict[k] = v
-                request.GET = query_dict
-            else:
-                request.GET = QueryDict()
-
+        # --- any remaining custom attributes ---
         for k, v in request_params.items():
             setattr(request, k, v)
-
-        if isinstance(request.body, str):
-            request.body = request.body.encode("utf-8")
 
         return request
 
 
 class TestClient(NinjaClientBase):
-    def _call(self, func: Callable, request: Mock, kwargs: Dict) -> "NinjaResponse":
+    def _call(
+        self, func: Callable, request: HttpRequest, kwargs: Dict
+    ) -> "NinjaResponse":
         return NinjaResponse(func(request, **kwargs))
 
 
@@ -273,7 +350,7 @@ class TestAsyncClient(NinjaClientBase):
         return await self.request("DELETE", path, data, json, **request_params)
 
     async def _call(
-        self, func: Callable, request: Mock, kwargs: Dict
+        self, func: Callable, request: HttpRequest, kwargs: Dict
     ) -> "NinjaResponse":
         http_response = await func(request, **kwargs)
         if http_response.streaming and inspect.isasyncgen(
