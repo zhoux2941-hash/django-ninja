@@ -841,3 +841,94 @@ class TestDecorateViewMultipleCalls:
         # Both decorators should be called
         assert "deco1" in calls
         assert "deco2" in calls
+
+
+class TestUnifiedOperationNaming:
+    """
+    operation_id and url_name share a single generation policy:
+    an explicit value is used verbatim; an auto value is the API default with the
+    mount's url_name_prefix applied to BOTH names.
+    """
+
+    def test_multimount_prefixes_operation_id_and_url_name(self, capsys):
+        """Re-mounting a router yields unique, prefixed operation_ids AND url_names."""
+        router = Router()
+
+        @router.get("/items")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="unified-multimount")
+        api.add_router("/admin", router, url_name_prefix="admin")
+        api.add_router("/public", router, url_name_prefix="public")
+
+        urls = api.urls
+        schema = api.get_openapi_schema(path_prefix="")
+
+        # operation_id is now prefixed -> no longer duplicated across mounts
+        # (previously: "reverse works but schema is duplicated")
+        admin_id = schema["paths"]["/admin/items"]["get"]["operationId"]
+        public_id = schema["paths"]["/public/items"]["get"]["operationId"]
+        assert admin_id != public_id
+        assert admin_id.startswith("admin_") and admin_id.endswith("_list_items")
+        assert public_id.startswith("public_") and public_id.endswith("_list_items")
+
+        # url_name stays prefixed and unique (kept symmetric with operation_id)
+        names = {p.name for p in urls[0] if getattr(p, "name", None)}
+        assert "admin_list_items" in names
+        assert "public_list_items" in names
+
+        # neither name collides anymore
+        assert "already used" not in capsys.readouterr().out
+
+    def test_explicit_operation_id_bypasses_prefix(self):
+        """Explicit operation_id is used verbatim, mirroring explicit url_name."""
+        router = Router()
+
+        @router.get("/thing", operation_id="fixed_id")
+        def get_thing(request):
+            return {}
+
+        api = NinjaAPI(urls_namespace="unified-explicit")
+        api.add_router("/a", router, url_name_prefix="a")
+
+        schema = api.get_openapi_schema(path_prefix="")
+        assert schema["paths"]["/a/thing"]["get"]["operationId"] == "fixed_id"
+
+    def test_single_mount_defaults_unchanged(self):
+        """Without a prefix the default name shapes are preserved exactly."""
+        api = NinjaAPI(urls_namespace="unified-default")
+
+        @api.get("/widget")
+        def widget_view(request):
+            return {}
+
+        schema = api.get_openapi_schema(path_prefix="")
+        assert (
+            schema["paths"]["/widget"]["get"]["operationId"]
+            == "test_router_reuse_widget_view"
+        )
+        names = {p.name for p in api.urls[0] if getattr(p, "name", None)}
+        assert "widget_view" in names
+
+    def test_duplicate_names_warn_symmetrically(self, capsys):
+        """Same-name views in one mount warn for BOTH operation_id and url_name."""
+        router = Router()
+
+        @router.get("/a")
+        def dup_view(request):
+            return {}
+
+        @router.get("/b")  # noqa: F811
+        def dup_view(request):  # noqa: F811
+            return {}
+
+        api = NinjaAPI(urls_namespace="unified-dup")
+        api.add_router("/r", router)
+
+        _ = api.urls  # triggers the url_name collision check
+        api.get_openapi_schema(path_prefix="")  # triggers operation_id collision check
+
+        out = capsys.readouterr().out
+        assert 'operation_id "test_router_reuse_dup_view" is already used' in out
+        assert 'url_name "dup_view" is already used' in out

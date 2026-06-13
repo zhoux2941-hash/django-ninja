@@ -19,7 +19,7 @@ from django.utils.module_loading import import_string
 from ninja.constants import NOT_SET, NOT_SET_TYPE
 from ninja.decorators import DecoratorMode
 from ninja.errors import ConfigError
-from ninja.operation import PathView
+from ninja.operation import Operation, PathView
 from ninja.throttling import BaseThrottle
 from ninja.types import TCallable
 from ninja.utils import normalize_path, replace_path_param_notation
@@ -167,6 +167,21 @@ class BoundRouter:
 
             self.path_operations[path] = cloned_view
 
+    def _resolve_url_name(self, operation: Operation) -> str:
+        """
+        Compute the final URL name for an operation under this mount.
+
+        Single source of truth for ``url_name`` generation: an explicit
+        ``url_name`` (including ``""`` which disables reversing) is used verbatim;
+        otherwise the API default is taken and the mount's ``url_name_prefix`` is
+        applied via the same join used for ``operation_id``.
+        """
+        url_name = getattr(operation, "url_name", "")
+        if not url_name:
+            url_name = self.api.get_operation_url_name(operation, router=self.template)
+            url_name = self.api._apply_url_name_prefix(url_name, self.url_name_prefix)
+        return url_name
+
     def urls_paths(self, prefix: str) -> Iterator[URLPattern]:
         """Generate URL patterns for this bound router."""
         prefix = replace_path_param_notation(prefix)
@@ -177,15 +192,7 @@ class BoundRouter:
             route = route.lstrip("/")
 
             for operation in path_view.operations:
-                url_name = getattr(operation, "url_name", "")
-                if not url_name:
-                    url_name = self.api.get_operation_url_name(
-                        operation, router=self.template
-                    )
-                    # Apply url_name_prefix if specified
-                    if self.url_name_prefix and url_name:
-                        url_name = f"{self.url_name_prefix}_{url_name}"
-
+                url_name = self._resolve_url_name(operation)
                 yield django_path(route, path_view.get_view(), name=url_name)
 
 

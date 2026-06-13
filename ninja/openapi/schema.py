@@ -3,7 +3,6 @@ import re
 from http.client import responses
 from typing import TYPE_CHECKING, Any, Dict, Generator, List, Optional, Set, Tuple
 
-from django.utils.termcolors import make_style
 from pydantic.json_schema import JsonSchemaMode
 
 from ninja.constants import NOT_SET
@@ -11,10 +10,11 @@ from ninja.operation import Operation
 from ninja.params.models import TModel, TModels
 from ninja.schema import NinjaGenerateJsonSchema
 from ninja.types import DictStrAny
-from ninja.utils import normalize_path
+from ninja.utils import bold_red_style, duplicate_name_warning, normalize_path
 
 if TYPE_CHECKING:
     from ninja import NinjaAPI  # pragma: no cover
+    from ninja.router import BoundRouter  # pragma: no cover
 
 REF_TEMPLATE: str = "#/components/schemas/{model}"
 
@@ -28,9 +28,6 @@ BODY_CONTENT_TYPES: Dict[str, str] = {
 def get_schema(api: "NinjaAPI", path_prefix: str = "") -> "OpenAPISchema":
     openapi = OpenAPISchema(api, path_prefix)
     return openapi
-
-
-bold_red_style = make_style(opts=("bold",), fg="red")
 
 
 class OpenAPISchema(dict):
@@ -71,7 +68,7 @@ class OpenAPISchema(dict):
                 full_path = re.sub(
                     r"{[^}:]+:", "{", full_path
                 )  # remove path converters
-                path_methods = self.methods(path_view.operations)
+                path_methods = self.methods(path_view.operations, bound_router)
                 if path_methods:
                     try:
                         result[full_path].update(path_methods)
@@ -80,11 +77,13 @@ class OpenAPISchema(dict):
 
         return result
 
-    def methods(self, operations: list) -> DictStrAny:
+    def methods(
+        self, operations: list, bound_router: Optional["BoundRouter"] = None
+    ) -> DictStrAny:
         result = {}
         for op in operations:
             if op.include_in_schema:
-                operation_details = self.operation_details(op)
+                operation_details = self.operation_details(op, bound_router)
                 for method in op.methods:
                     result[method.lower()] = operation_details
         return result
@@ -110,12 +109,23 @@ class OpenAPISchema(dict):
             else:
                 main_dict[key] = update_dict[key]
 
-    def operation_details(self, operation: Operation) -> DictStrAny:
-        op_id = operation.operation_id or self.api.get_openapi_operation_id(operation)
+    def operation_details(
+        self, operation: Operation, bound_router: Optional["BoundRouter"] = None
+    ) -> DictStrAny:
+        if operation.operation_id:
+            op_id = operation.operation_id
+        else:
+            op_id = self.api.get_openapi_operation_id(operation)
+            # Apply the mount's url_name_prefix so re-mounting the same router
+            # yields unique operation_ids (mirrors how url_name is prefixed).
+            if bound_router is not None:
+                op_id = self.api._apply_url_name_prefix(
+                    op_id, bound_router.url_name_prefix
+                )
         if op_id in self.all_operation_ids:
             print(
                 bold_red_style(
-                    f'Warning: operation_id "{op_id}" is already used (Try giving a different name to: {operation.view_func.__module__}.{operation.view_func.__name__})'
+                    duplicate_name_warning("operation_id", op_id, operation.view_func)
                 )
             )
         self.all_operation_ids.add(op_id)

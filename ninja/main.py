@@ -6,6 +6,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
     Tuple,
     Type,
     TypeVar,
@@ -33,6 +34,7 @@ from ninja.renderers import BaseRenderer, JSONRenderer
 from ninja.router import BoundRouter, Router, RouterMount
 from ninja.throttling import BaseThrottle
 from ninja.types import DictStrAny, TCallable
+from ninja.utils import bold_red_style, duplicate_name_warning
 
 if TYPE_CHECKING:
     from .operation import Operation  # pragma: no cover
@@ -530,7 +532,24 @@ class NinjaAPI:
     def _get_urls(self) -> List[Union[URLResolver, URLPattern]]:
         result = get_openapi_urls(self)
 
+        # Track final url_names across ALL bound routers so collisions (e.g. same
+        # function name in different modules/paths, or unprefixed re-mounts) are
+        # surfaced the same way duplicate operation_ids are in the OpenAPI schema.
+        seen_url_names: Set[str] = set()
         for bound_router in self._get_bound_routers():
+            for path_view in bound_router.path_operations.values():
+                for op in path_view.operations:
+                    name = bound_router._resolve_url_name(op)
+                    if name:
+                        if name in seen_url_names:
+                            print(
+                                bold_red_style(
+                                    duplicate_name_warning(
+                                        "url_name", name, op.view_func
+                                    )
+                                )
+                            )
+                        seen_url_names.add(name)
             result.extend(bound_router.urls_paths(bound_router.prefix))
 
         result.append(get_root_url(self))
@@ -591,6 +610,20 @@ class NinjaAPI:
         explicitly provided.
         """
         return operation.view_func.__name__
+
+    def _apply_url_name_prefix(
+        self, name: str, url_name_prefix: Optional[str]
+    ) -> str:
+        """
+        Apply a mount-level prefix to an auto-generated name.
+
+        Shared by ``url_name`` and ``operation_id`` so the same ``url_name_prefix``
+        disambiguates both when a router is mounted multiple times. Explicit names
+        (and empty names) are passed through unchanged by the callers.
+        """
+        if name and url_name_prefix:
+            return f"{url_name_prefix}_{name}"
+        return name
 
     def add_exception_handler(
         self, exc_class: Type[_E], handler: ExcHandler[_E]

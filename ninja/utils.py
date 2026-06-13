@@ -3,12 +3,30 @@ from typing import Any, Callable, Optional, Type
 
 from django.http import HttpRequest, HttpResponseForbidden
 from django.middleware.csrf import CsrfViewMiddleware
+from django.utils.termcolors import make_style
 
 __all__ = [
     "check_csrf",
     "normalize_path",
     "contribute_operation_callback",
+    "bold_red_style",
+    "duplicate_name_warning",
 ]
+
+bold_red_style = make_style(opts=("bold",), fg="red")
+
+
+def duplicate_name_warning(kind: str, name: str, view_func: Callable) -> str:
+    """
+    Build the warning message shown when an auto-generated name collides.
+
+    Shared by ``operation_id`` (OpenAPI schema) and ``url_name`` (URL reversing)
+    so both report collisions with identical wording.
+    """
+    return (
+        f'Warning: {kind} "{name}" is already used '
+        f"(Try giving a different name to: {view_func.__module__}.{view_func.__name__})"
+    )
 
 
 def replace_path_param_notation(path: str) -> str:
