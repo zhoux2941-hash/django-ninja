@@ -903,9 +903,19 @@ def test_unique_operation_ids(capsys):
     def same_name(request):  # noqa: F811
         pass
 
-    api.get_openapi_schema()
+    schema = api.get_openapi_schema()
     captured = capsys.readouterr()
-    assert '"test_openapi_schema_same_name" is already used ' in captured.out
+    # The duplicate should be auto-renamed with a warning
+    assert '"test_openapi_schema_same_name" was already used' in captured.out
+    assert 'auto-renamed to "test_openapi_schema_same_name_2"' in captured.out
+    # Verify both operationIds are unique in the schema
+    op_ids = [
+        schema["paths"]["/api/1"]["get"]["operationId"],
+        schema["paths"]["/api/2"]["get"]["operationId"],
+    ]
+    assert op_ids[0] == "test_openapi_schema_same_name"
+    assert op_ids[1] == "test_openapi_schema_same_name_2"
+    assert len(set(op_ids)) == 2
 
 
 def test_docs_decorator():

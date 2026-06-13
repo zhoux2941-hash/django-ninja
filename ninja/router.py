@@ -126,6 +126,9 @@ class BoundRouter:
                 # Bind to API
                 operation.api = self.api
 
+                # Propagate the mount prefix so operationId and url_name stay in sync
+                operation._mount_prefix = self.url_name_prefix
+
                 # Apply auth inheritance
                 if operation.auth_param == NOT_SET:
                     if self.auth != NOT_SET:
@@ -182,9 +185,10 @@ class BoundRouter:
                     url_name = self.api.get_operation_url_name(
                         operation, router=self.template
                     )
-                    # Apply url_name_prefix if specified
-                    if self.url_name_prefix and url_name:
-                        url_name = f"{self.url_name_prefix}_{url_name}"
+                # Apply url_name_prefix to ALL names (auto-generated and explicit)
+                # so that multi-mount scenarios produce unique, predictable names.
+                if self.url_name_prefix and url_name:
+                    url_name = f"{self.url_name_prefix}_{url_name}"
 
                 yield django_path(route, path_view.get_view(), name=url_name)
 

@@ -121,6 +121,10 @@ class Operation:
             )
 
         self.operation_id = operation_id
+        # Set by BoundRouter when the operation is cloned for a specific mount.
+        # Used to keep auto-generated operationId and url_name in sync when the
+        # same router is mounted multiple times with different url_name_prefix.
+        self._mount_prefix: Optional[str] = None
         self.summary = summary or self.view_func.__name__.title().replace("_", " ")
         self.description = description or self.signature.docstring
         self.tags = tags
@@ -183,6 +187,7 @@ class Operation:
 
         # Copy metadata
         cloned.operation_id = self.operation_id
+        cloned._mount_prefix = self._mount_prefix
         cloned.summary = self.summary
         cloned.description = self.description
         cloned.tags = list(self.tags) if self.tags else None

@@ -580,17 +580,27 @@ class NinjaAPI:
             path_prefix = self.get_root_path(path_params or {})
         return get_schema(api=self, path_prefix=path_prefix)
 
-    def get_openapi_operation_id(self, operation: "Operation") -> str:
+    def get_openapi_operation_id(
+        self, operation: "Operation", mount_prefix: Optional[str] = None
+    ) -> str:
         name = operation.view_func.__name__
         module = operation.view_func.__module__
-        return (module + "_" + name).replace(".", "_")
+        op_id = (module + "_" + name).replace(".", "_")
+        if mount_prefix:
+            op_id = f"{mount_prefix}_{op_id}"
+        return op_id
 
-    def get_operation_url_name(self, operation: "Operation", router: Router) -> str:
+    def get_operation_url_name(
+        self, operation: "Operation", router: Router, mount_prefix: Optional[str] = None
+    ) -> str:
         """
         Get the default URL name to use for an operation if it wasn't
         explicitly provided.
         """
-        return operation.view_func.__name__
+        url_name = operation.view_func.__name__
+        if mount_prefix:
+            url_name = f"{mount_prefix}_{url_name}"
+        return url_name
 
     def add_exception_handler(
         self, exc_class: Type[_E], handler: ExcHandler[_E]

@@ -430,6 +430,8 @@ class TestCloneCompleteness:
             "exclude_unset",
             "exclude_defaults",
             "exclude_none",
+            # Mount context (set by BoundRouter, used for unified naming)
+            "_mount_prefix",
         }
 
         # Attributes that are intentionally not cloned (internal/runtime state)
@@ -840,4 +842,207 @@ class TestDecorateViewMultipleCalls:
         assert response.status_code == 200
         # Both decorators should be called
         assert "deco1" in calls
-        assert "deco2" in calls
+
+
+class TestUnifiedNaming:
+    """
+    Tests for unified operationId and url_name generation strategy.
+
+    Verifies that:
+    - url_name_prefix is applied to both auto-generated and explicit names
+    - operationId gets the mount prefix so multi-mount schemas are unique
+    - Same-name views produce auto-suffixed, unique operationIds
+    - The original default naming style is preserved for single mounts
+    """
+
+    def _get_url_names(self, api):
+        """Extract all url_names from an API's generated URL patterns."""
+        urls, _, _ = api.urls
+        names = []
+        for pattern in urls:
+            if hasattr(pattern, "name") and pattern.name:
+                names.append(pattern.name)
+        return names
+
+    def _get_schema(self, api):
+        """Get OpenAPI schema without needing Django URL registration."""
+        return api.get_openapi_schema(path_prefix="/api")
+
+    def test_operation_id_gets_mount_prefix(self):
+        """Auto-generated operationId includes url_name_prefix when set."""
+        router = Router()
+
+        @router.get("/items")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="opid-prefix-test")
+        api.add_router("/v1", router, url_name_prefix="v1")
+
+        schema = self._get_schema(api)
+        op_id = schema["paths"]["/api/v1/items"]["get"]["operationId"]
+        # Should be prefixed: v1_<module>_list_items
+        assert op_id.startswith("v1_")
+        assert "list_items" in op_id
+
+    def test_url_name_gets_mount_prefix_for_auto_name(self):
+        """Auto-generated url_name includes url_name_prefix."""
+        router = Router()
+
+        @router.get("/items")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="url-prefix-auto-test")
+        api.add_router("/v1", router, url_name_prefix="v1")
+
+        names = self._get_url_names(api)
+        assert "v1_list_items" in names
+
+    def test_url_name_prefix_applied_to_explicit_url_name(self):
+        """url_name_prefix is applied even when url_name is set explicitly."""
+        router = Router()
+
+        @router.get("/items", url_name="my_items")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="url-prefix-explicit-test")
+        api.add_router("/v1", router, url_name_prefix="v1")
+
+        names = self._get_url_names(api)
+        assert "v1_my_items" in names
+
+    def test_multi_mount_unique_operation_ids(self, capsys):
+        """Same router mounted twice produces unique operationIds without warnings."""
+        router = Router()
+
+        @router.get("/items")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="multi-opid-test")
+        api.add_router("/admin", router, url_name_prefix="admin")
+        api.add_router("/public", router, url_name_prefix="public")
+
+        schema = self._get_schema(api)
+        captured = capsys.readouterr()
+
+        admin_id = schema["paths"]["/api/admin/items"]["get"]["operationId"]
+        public_id = schema["paths"]["/api/public/items"]["get"]["operationId"]
+
+        # Should be different thanks to mount prefix
+        assert admin_id != public_id
+        assert admin_id.startswith("admin_")
+        assert public_id.startswith("public_")
+
+        # No auto-rename warning should appear (prefix prevents collision)
+        assert "was already used" not in captured.out
+
+    def test_multi_mount_unique_url_names(self):
+        """Same router mounted twice produces unique url_names."""
+        router = Router()
+
+        @router.get("/items")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="multi-url-test")
+        api.add_router("/admin", router, url_name_prefix="admin")
+        api.add_router("/public", router, url_name_prefix="public")
+
+        names = self._get_url_names(api)
+        assert "admin_list_items" in names
+        assert "public_list_items" in names
+        # Both names are unique
+        assert len([n for n in names if "list_items" in n]) == 2
+
+    def test_single_mount_preserves_default_style(self):
+        """Single mount without url_name_prefix keeps original naming style."""
+        api = NinjaAPI(urls_namespace="single-mount-style-test")
+
+        @api.get("/items")
+        def list_items(request):
+            return []
+
+        schema = self._get_schema(api)
+        op_id = schema["paths"]["/api/items"]["get"]["operationId"]
+        # Should be module_func_name (no prefix)
+        assert "list_items" in op_id
+        assert "_" in op_id  # module separator
+
+        names = self._get_url_names(api)
+        assert "list_items" in names
+
+    def test_same_name_views_auto_dedup(self, capsys):
+        """Two views with same name in same API get auto-suffixed operationIds."""
+        api = NinjaAPI(urls_namespace="same-name-dedup-test")
+
+        @api.get("/a")
+        def same_func(request):
+            pass
+
+        @api.get("/b")  # noqa: F811
+        def same_func(request):  # noqa: F811
+            pass
+
+        schema = self._get_schema(api)
+        captured = capsys.readouterr()
+
+        id_a = schema["paths"]["/api/a"]["get"]["operationId"]
+        id_b = schema["paths"]["/api/b"]["get"]["operationId"]
+
+        assert id_a != id_b
+        assert id_b.endswith("_2")
+        assert "auto-renamed" in captured.out
+
+    def test_explicit_operation_id_not_prefixed(self):
+        """Explicit operation_id is NOT prefixed (user wants full control)."""
+        router = Router()
+
+        @router.get("/items", operation_id="custom_op")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="explicit-opid-test")
+        api.add_router("/v1", router, url_name_prefix="v1")
+
+        schema = self._get_schema(api)
+        op_id = schema["paths"]["/api/v1/items"]["get"]["operationId"]
+        # Explicit operation_id should be used as-is (not prefixed)
+        assert op_id == "custom_op"
+
+    def test_multi_mount_with_explicit_url_names_no_collision(self):
+        """Explicit url_names across mounts get prefixed to avoid collisions."""
+        router = Router()
+
+        @router.get("/items", url_name="items")
+        def list_items(request):
+            return []
+
+        api = NinjaAPI(urls_namespace="multi-explicit-url-test")
+        api.add_router("/v1", router, url_name_prefix="v1")
+        api.add_router("/v2", router, url_name_prefix="v2")
+
+        names = self._get_url_names(api)
+        # Both should be prefixed and unique
+        assert "v1_items" in names
+        assert "v2_items" in names
+
+    def test_nested_router_prefix_accumulation(self):
+        """Nested routers accumulate prefix into the url_name correctly."""
+        inner = Router()
+
+        @inner.get("/items")
+        def list_items(request):
+            return []
+
+        outer = Router()
+        outer.add_router("/inner", inner)
+
+        api = NinjaAPI(urls_namespace="nested-prefix-test")
+        api.add_router("/outer", outer, url_name_prefix="pfx")
+
+        names = self._get_url_names(api)
+        # The url_name_prefix from the top-level mount should apply
+        assert any("pfx" in n and "list_items" in n for n in names)

@@ -111,11 +111,23 @@ class OpenAPISchema(dict):
                 main_dict[key] = update_dict[key]
 
     def operation_details(self, operation: Operation) -> DictStrAny:
-        op_id = operation.operation_id or self.api.get_openapi_operation_id(operation)
+        mount_prefix = getattr(operation, "_mount_prefix", None)
+        op_id = operation.operation_id or self.api.get_openapi_operation_id(
+            operation, mount_prefix=mount_prefix
+        )
+        # Auto-suffix on collision so multi-mount and same-name scenarios
+        # always produce unique operationIds without manual intervention.
         if op_id in self.all_operation_ids:
+            base_id = op_id
+            counter = 2
+            while op_id in self.all_operation_ids:
+                op_id = f"{base_id}_{counter}"
+                counter += 1
             print(
                 bold_red_style(
-                    f'Warning: operation_id "{op_id}" is already used (Try giving a different name to: {operation.view_func.__module__}.{operation.view_func.__name__})'
+                    f'Warning: operation_id "{base_id}" was already used; '
+                    f"auto-renamed to \"{op_id}\" "
+                    f"({operation.view_func.__module__}.{operation.view_func.__name__})"
                 )
             )
         self.all_operation_ids.add(op_id)
