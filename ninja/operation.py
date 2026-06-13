@@ -352,20 +352,41 @@ class Operation:
     ) -> HttpResponseBase:
         """
         The protocol for results
-         - if HttpResponse - returns as is
+         - if HttpResponse - returned as is, but headers/cookies set on the
+           temporal response (via the ``response`` parameter) are merged in;
+           the returned response wins on conflicts
          - if Status object - uses status code + body
          - if tuple with 2 elements - means http_code + body (deprecated)
          - otherwise it's a body
+
+        Final status precedence (highest first):
+         - explicit ``Status(code, ...)`` / ``(code, ...)`` tuple returned
+         - ``response.status_code`` set on the temporal response via the param
+         - the single declared response status code
+         - 200
         """
         if isinstance(result, HttpResponseBase):
+            self._merge_temporal_response(result, temporal_response)
             return result
 
-        status: int = 200
+        # Default status from a single declared response model (else 200).
+        default_status = 200
         if len(self.response_models) == 1:
-            status = next(iter(self.response_models))
+            default_status = next(iter(self.response_models))
 
+        # A status set on the temporal response (via the ``response`` param)
+        # overrides the default, but not an explicit Status()/tuple. The
+        # temporal response is created with the HttpResponse default of 200, so
+        # any other value means it was set deliberately.
+        param_status: Optional[int] = (
+            temporal_response.status_code
+            if temporal_response.status_code != 200
+            else None
+        )
+
+        explicit_status: Optional[int] = None
         if isinstance(result, Status):
-            status = result.status_code
+            explicit_status = result.status_code
             result = result.value
         elif isinstance(result, tuple) and len(result) == 2:
             warnings.warn(
@@ -374,15 +395,33 @@ class Operation:
                 DeprecationWarning,
                 stacklevel=2,
             )
-            status, result = result
+            explicit_status, result = result
 
-        if status in self.response_models:
-            response_model = self.response_models[status]
+        # The schema is selected by an explicit status (if any) or the declared
+        # default - never by a status that was only set on the response param.
+        schema_status = (
+            explicit_status if explicit_status is not None else default_status
+        )
+
+        # The status actually sent to the client.
+        if explicit_status is not None:
+            status = explicit_status
+        elif param_status is not None:
+            status = param_status
+        else:
+            status = default_status
+
+        if schema_status in self.response_models:
+            response_model = self.response_models[schema_status]
         elif Ellipsis in self.response_models:
             response_model = self.response_models[Ellipsis]
+        elif result is None:
+            # An explicit empty body (e.g. Status(204, None)) for a status with
+            # no declared schema is treated as an empty response, not an error.
+            response_model = None
         else:
             raise ConfigError(
-                f"Schema for status {status} is not set in response"
+                f"Schema for status {schema_status} is not set in response"
                 f" {self.response_models.keys()}"
             )
 
@@ -394,7 +433,8 @@ class Operation:
             )
 
         if response_model is None:
-            # Empty response.
+            # Empty response - the temporal response carries the status,
+            # headers and cookies, but no body.
             return temporal_response
 
         model_dump_kwargs = self._model_dump_kwargs(request, status)
@@ -433,6 +473,23 @@ class Operation:
         return self.api.create_response(
             request, result, temporal_response=temporal_response
         )
+
+    @staticmethod
+    def _merge_temporal_response(
+        response: HttpResponseBase, temporal_response: HttpResponse
+    ) -> None:
+        """
+        Copy headers and cookies set on the temporal response (via the
+        ``response`` parameter) onto a response the view returned directly.
+        The returned response wins on conflicts, so its own headers/cookies
+        (including its Content-Type) are never replaced.
+        """
+        for header, value in temporal_response.items():
+            if not response.has_header(header):
+                response[header] = value
+        for name, morsel in temporal_response.cookies.items():
+            if name not in response.cookies:
+                response.cookies[name] = morsel
 
     def _get_values(
         self, request: HttpRequest, path_params: Any, temporal_response: HttpResponse

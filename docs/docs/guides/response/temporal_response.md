@@ -19,11 +19,36 @@ def feed_cookiemonster(request: HttpRequest, response: HttpResponse):
 
 ## Temporal response object
 
-This response object is used for the base of all responses built by Django Ninja, including error responses. This object is *not* used if a Django `HttpResponse` object is returned directly by an operation.
+This response object is used for the base of all responses built by Django Ninja, including error responses.
 
 Obviously this response object won't contain the content yet, but it does have the `content_type` set (but you probably don't want to be changing it).
 
-The `status_code` will get overridden depending on the return value (200 by default, or the status code if a two-part tuple is returned).
+### Status code
+
+The `status_code` is resolved with the following precedence (highest first):
+
+1. an explicit `Status(code, ...)` (or the deprecated `(code, ...)` two-part tuple) returned by the operation;
+2. a `status_code` you set on this temporal response object;
+3. the status code declared in `response=` (when a single one is declared);
+4. `200`.
+
+```python
+@api.post("/items")
+def create_item(request, response: HttpResponse):
+    response.status_code = 201
+    return {"created": True}
+```
+
+### Returning a Django `HttpResponse` directly
+
+When an operation returns a Django `HttpResponse` (or `StreamingHttpResponse`) directly, that response keeps its own status, body and `Content-Type`. Any headers and cookies you set on the temporal response object are still merged onto it, but the returned response wins on conflicts:
+
+```python
+@api.get("/download")
+def download(request, response: HttpResponse):
+    response.set_cookie("downloaded", "yes")  # kept
+    return HttpResponse(b"...", content_type="application/pdf")
+```
 
 
 ## Changing the base response object

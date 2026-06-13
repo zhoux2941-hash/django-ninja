@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python _repro_scratch.py)",
+      "Bash(cd:*)",
+      "Bash(python -m pytest tests/test_response.py -q)",
+      "Bash(python -m pytest -q)",
+      "Bash(python -m ruff format --check ninja tests)",
+      "Bash(python -m ruff check ninja tests)",
+      "Bash(python -m mypy ninja)"
+    ]
+  }
+}
