@@ -1,25 +1,18 @@
 import inspect
+from io import BytesIO
 from json import dumps as json_dumps
 from json import loads as json_loads
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from unittest.mock import Mock
 from urllib.parse import urljoin
 
+from django.core.handlers.wsgi import WSGIRequest
 from django.http import QueryDict, StreamingHttpResponse
 from django.http.request import HttpHeaders, HttpRequest
 
 from ninja import NinjaAPI, Router
 from ninja.responses import NinjaJSONEncoder
 from ninja.responses import Response as HttpResponse
-
-
-def build_absolute_uri(location: Optional[str] = None) -> str:
-    base = "http://testlocation/"
-
-    if location:
-        base = urljoin(base, location)
-
-    return base
 
 
 # TODO: this should be changed
@@ -85,7 +78,7 @@ class NinjaClientBase:
         data: Optional[Dict] = None,
         json: Any = None,
         **request_params: Any,
-    ) -> Tuple[Callable, Mock, Dict]:
+    ) -> Tuple[Callable, HttpRequest, Dict]:
         if json is not None:
             request_params["body"] = json_dumps(json, cls=NinjaJSONEncoder)
         if data is None:
@@ -131,7 +124,7 @@ class NinjaClientBase:
 
     def _resolve(
         self, method: str, path: str, data: Dict, request_params: Any
-    ) -> Tuple[Callable, Mock, Dict]:
+    ) -> Tuple[Callable, HttpRequest, Dict]:
         url_path = path.split("?")[0].lstrip("/")
         for url in self.urls:
             match = url.resolve(url_path)
@@ -143,17 +136,75 @@ class NinjaClientBase:
 
     def _build_request(
         self, method: str, path: str, data: Dict, request_params: Any
-    ) -> Mock:
-        request = Mock(spec=HttpRequest)
-        request.method = method
-        request.path = path
-        request.body = b""
-        request.COOKIES = {}
-        request._dont_enforce_csrf_checks = True
-        request.is_secure.return_value = False
-        request.build_absolute_uri = build_absolute_uri
+    ) -> WSGIRequest:
+        url_path = path.split("?")[0]
+        query_string = path.split("?", 1)[1] if "?" in path else ""
 
-        request.auth = None
+        body = b""
+        files = request_params.pop("FILES", {})
+        explicit_headers = request_params.pop("headers", {})
+
+        # Build WSGI environ with standard keys (minimal defaults —
+        # closer to what Django's RequestFactory produces for simple requests)
+        environ: Dict[str, Any] = {
+            "REQUEST_METHOD": method,
+            "SERVER_NAME": "testlocation",
+            "SERVER_PORT": "80",
+            "PATH_INFO": url_path,
+            "QUERY_STRING": query_string,
+            "SCRIPT_NAME": "",
+            "wsgi.input": BytesIO(),
+            "wsgi.url_scheme": "http",
+        }
+
+        # Start with default META, then merge user-provided META on top
+        user_meta = request_params.pop("META", {"REMOTE_ADDR": "127.0.0.1"})
+        environ.update(user_meta)
+
+        # Convert headers to META entries (matching Django RequestFactory semantics)
+        # - Content-Type/Content-Length go without HTTP_ prefix (CGI convention)
+        # - All other headers get HTTP_ prefix and are uppercased
+        for k, v in explicit_headers.items():
+            upper_key = k.upper().replace("-", "_")
+            if upper_key == "CONTENT_TYPE":
+                environ["CONTENT_TYPE"] = v
+            elif upper_key == "CONTENT_LENGTH":
+                environ["CONTENT_LENGTH"] = v
+            else:
+                environ[f"HTTP_{upper_key}"] = v
+
+        # Handle body and form data, setting CONTENT_TYPE/CONTENT_LENGTH as needed
+        if "body" in request_params:
+            raw_body = request_params.pop("body")
+            body = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
+            if "CONTENT_TYPE" not in environ:
+                environ["CONTENT_TYPE"] = "application/json"
+            environ.setdefault("CONTENT_LENGTH", str(len(body)))
+        elif isinstance(data, (str, bytes)):
+            body = data.encode("utf-8") if isinstance(data, str) else data
+            environ.setdefault("CONTENT_LENGTH", str(len(body)))
+        elif data or files:
+            if files:
+                environ["CONTENT_TYPE"] = "multipart/form-data; boundary=BoUnDaRy"
+            elif "CONTENT_TYPE" not in environ:
+                environ["CONTENT_TYPE"] = "application/x-www-form-urlencoded"
+
+        environ["wsgi.input"] = BytesIO(body)
+        if body:
+            environ.setdefault("CONTENT_LENGTH", str(len(body)))
+
+        # Create a real WSGIRequest (not a Mock) so that isinstance checks,
+        # property access, and middleware behavior match production Django.
+        request = WSGIRequest(environ)
+
+        # Override body via Django's internal cache attribute
+        request._body = body  # type: ignore[attr-defined]
+
+        # CSRF bypass (matches previous Mock behavior)
+        request._dont_enforce_csrf_checks = True
+
+        # Auth / session / user defaults
+        request.auth = None  # type: ignore[attr-defined]
         request.session = {}
         request.user = Mock()
         if "user" not in request_params:
@@ -164,56 +215,60 @@ class NinjaClientBase:
         async def _auser() -> Any:
             return request.user
 
-        request.auser = _auser
+        request.auser = _auser  # type: ignore[attr-defined]
 
-        request.META = request_params.pop("META", {"REMOTE_ADDR": "127.0.0.1"})
-        request.FILES = request_params.pop("FILES", {})
+        # Override FILES via Django's internal cache attribute
+        request._files = files  # type: ignore[attr-defined]
 
-        request.META.update({
-            f"HTTP_{k.replace('-', '_')}": v
-            for k, v in request_params.pop("headers", {}).items()
-        })
-
+        # Build HttpHeaders from the fully-populated META
         request.headers = HttpHeaders(request.META)
 
+        # Override POST via Django's internal cache attribute
         if isinstance(data, QueryDict):
-            request.POST = data
+            request._post = data  # type: ignore[attr-defined]
         else:
-            request.POST = QueryDict(mutable=True)
-
-            if isinstance(data, (str, bytes)):
-                request_params["body"] = data
-            elif data:
+            post = QueryDict(mutable=True)
+            if isinstance(data, dict) and data:
                 for k, v in data.items():
-                    request.POST[k] = v
+                    post[k] = v
+            request._post = post  # type: ignore[attr-defined]
 
+        # Query params: from URL query string, or explicit query_params kwarg
         if "?" in path:
-            request.GET = QueryDict(path.split("?")[1])
-        else:
-            query_params = request_params.pop("query_params", None)
-            if query_params:
-                query_dict = QueryDict(mutable=True)
-                for k, v in query_params.items():
-                    if isinstance(v, list):
-                        for item in v:
-                            query_dict.appendlist(k, item)
-                    else:
-                        query_dict[k] = v
-                request.GET = query_dict
-            else:
-                request.GET = QueryDict()
+            # Already handled via QUERY_STRING in environ; WSGIRequest.GET
+            # lazily parses it.  But we still allow explicit override below.
+            pass
 
+        query_params = request_params.pop("query_params", None)
+        if query_params:
+            query_dict = QueryDict(mutable=True)
+            for k, v in query_params.items():
+                if isinstance(v, list):
+                    for item in v:
+                        query_dict.appendlist(k, item)
+                else:
+                    query_dict[k] = v
+            request.GET = query_dict
+
+        # Remaining kwargs become request attributes (e.g. content_type)
         for k, v in request_params.items():
             setattr(request, k, v)
 
-        if isinstance(request.body, str):
-            request.body = request.body.encode("utf-8")
+        # Override build_absolute_uri for backward compatibility:
+        # always anchored at http://testlocation/ regardless of ALLOWED_HOSTS
+        def build_absolute_uri(location: Optional[str] = None) -> str:
+            base = "http://testlocation/"
+            if location:
+                base = urljoin(base, location)
+            return base
+
+        request.build_absolute_uri = build_absolute_uri  # type: ignore[assignment]
 
         return request
 
 
 class TestClient(NinjaClientBase):
-    def _call(self, func: Callable, request: Mock, kwargs: Dict) -> "NinjaResponse":
+    def _call(self, func: Callable, request: HttpRequest, kwargs: Dict) -> "NinjaResponse":
         return NinjaResponse(func(request, **kwargs))
 
 
@@ -273,7 +328,7 @@ class TestAsyncClient(NinjaClientBase):
         return await self.request("DELETE", path, data, json, **request_params)
 
     async def _call(
-        self, func: Callable, request: Mock, kwargs: Dict
+        self, func: Callable, request: HttpRequest, kwargs: Dict
     ) -> "NinjaResponse":
         http_response = await func(request, **kwargs)
         if http_response.streaming and inspect.isasyncgen(
