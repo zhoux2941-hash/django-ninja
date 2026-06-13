@@ -189,6 +189,14 @@ class _MultiPartBodyModel(BodyModel):
                 results[name] = get_request_data(req, api, path_params)
         return results
 
+    @classmethod
+    def _map_data_paths(cls, data: DictStrAny) -> DictStrAny:
+        # Data is already correctly structured by get_request_data()
+        # via __ninja_body_params__ JSON decoding.  The flatten_map
+        # exists only for OpenAPI schema generation and validation
+        # error reverse-mapping, not for runtime data restructuring.
+        return data
+
 
 class Param(FieldInfo):  # type: ignore[misc]
     def __init__(

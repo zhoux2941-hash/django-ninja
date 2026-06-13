@@ -155,12 +155,17 @@ class ViewSignature:
                 flatten_map = self._args_flatten_map(args)
                 attrs["__ninja_flatten_map__"] = flatten_map
                 attrs["__ninja_flatten_map_reverse__"] = {
-                    v: (k,) for k, v in flatten_map.items()
+                    v: v for k, v in flatten_map.items()
                 }
 
             else:
                 assert attrs["__ninja_param_source__"] == "body"
                 if is_multipart_response_with_body:
+                    flatten_map = self._args_flatten_map(args)
+                    attrs["__ninja_flatten_map__"] = flatten_map
+                    attrs["__ninja_flatten_map_reverse__"] = {
+                        v: v for k, v in flatten_map.items()
+                    }
                     attrs["__ninja_body_params__"] = {
                         i.alias: i.annotation for i in args
                     }

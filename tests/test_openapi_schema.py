@@ -668,14 +668,15 @@ def test_schema_body_file(schema):
             "multipart/form-data": {
                 "schema": {
                     "properties": {
-                        "body": {"$ref": "#/components/schemas/Payload"},
+                        "i": {"title": "I", "type": "integer"},
+                        "f": {"title": "F", "type": "number"},
                         "files": {
                             "items": {"format": "binary", "type": "string"},
                             "title": "Files",
                             "type": "array",
                         },
                     },
-                    "required": ["files", "body"],
+                    "required": ["files", "i", "f"],
                     "title": "MultiPartBodyParams",
                     "type": "object",
                 }

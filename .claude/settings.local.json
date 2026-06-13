@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_body.py tests/test_forms.py tests/test_forms_and_files.py tests/test_files.py -x -v)",
+      "Bash(python -m pytest tests/test_with_django/test_multi_param_parsing.py -x -v)",
+      "Bash(python -m pytest tests/test_diag_body_form.py -xvs)",
+      "Bash(python -m pytest tests/test_diag_deep.py -xvs)",
+      "Bash(python -m pytest tests/test_body.py tests/test_forms.py tests/test_forms_and_files.py tests/test_files.py tests/test_params_models.py -xvs)",
+      "Bash(python -m pytest tests/test_with_django/test_multi_param_parsing.py -xvs)",
+      "Bash(python:*)"
+    ]
+  }
+}
