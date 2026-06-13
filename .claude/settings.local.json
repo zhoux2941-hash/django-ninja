@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(DJANGO_SETTINGS_MODULE=tests.demo_project.demo.settings python -c \":*)",
+      "Bash(DJANGO_SETTINGS_MODULE=tests.demo_project.demo.settings python -m pytest tests/test_body.py tests/test_query.py tests/test_query_schema.py -v --tb=short)",
+      "Bash(python -m pytest test_body.py test_query.py test_query_schema.py -v --tb=short)",
+      "Bash(python -m pytest tests/test_body.py tests/test_request.py tests/test_path.py tests/test_query.py tests/test_query_schema.py tests/test_forms.py -x)",
+      "Bash(python:*)"
+    ]
+  }
+}

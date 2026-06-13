@@ -160,15 +160,29 @@ class ViewSignature:
 
             else:
                 assert attrs["__ninja_param_source__"] == "body"
+                body_reverse: Dict[Tuple[str, ...], Tuple[str, ...]] = {}
                 if is_multipart_response_with_body:
                     attrs["__ninja_body_params__"] = {
                         i.alias: i.annotation for i in args
                     }
+                    for arg in args:
+                        _build_body_alias_reverse(
+                            body_reverse, arg.annotation, prefix=(arg.alias,)
+                        )
                 else:
-                    # ::TODO:: this is still sus.  build some test cases
                     attrs["__read_from_single_attr__"] = (
-                        args[0].name if len(args) == 1 else None
+                        args[0].alias if len(args) == 1 else None
                     )
+                    if len(args) == 1:
+                        _build_body_alias_reverse(
+                            body_reverse, args[0].annotation, prefix=(args[0].alias,)
+                        )
+                    else:
+                        for arg in args:
+                            _build_body_alias_reverse(
+                                body_reverse, arg.annotation, prefix=(arg.name,)
+                            )
+                attrs["__ninja_flatten_map_reverse__"] = body_reverse
 
             # adding annotations
             attrs["__annotations__"] = {i.name: i.annotation for i in args}
@@ -314,6 +328,55 @@ def _unwrap_union_model(annotation: Any) -> Any:
             if arg is not type(None) and is_pydantic_model(arg):
                 return arg
     return annotation
+
+
+def _build_body_alias_reverse(
+    reverse_map: Dict[Tuple[str, ...], Tuple[str, ...]],
+    annotation: Any,
+    prefix: Tuple[str, ...],
+    alias_prefix: Optional[Tuple[str, ...]] = None,
+    _visited: Optional[set] = None,
+) -> None:
+    """Populate *reverse_map* with entries that translate pydantic error ``loc``
+    tuples using Python field names into the canonical alias form for body params.
+
+    Pydantic v2 error ``loc`` uses whichever key matched the input (alias when
+    ``validation_alias`` is set, field name when ``populate_by_name=True`` and
+    the field name was supplied).  Both possibilities must normalise to the alias.
+
+    *prefix* is the path using Python field names (what pydantic reports).
+    *alias_prefix* is the canonical path using aliases.  Both are tracked
+    independently so the reverse map can translate at every nesting level.
+
+    Only non-identity entries are inserted; the ``.get()`` fallback in
+    ``validation_error_from_error_contexts`` handles the identity case.
+    """
+    annotation = _unwrap_union_model(annotation)
+    if not is_pydantic_model(annotation):
+        return
+    if not hasattr(annotation, "model_fields"):
+        return
+    # Guard against circular / self-referential models
+    if _visited is None:
+        _visited = set()
+    if annotation in _visited:
+        return
+    _visited = _visited | {annotation}
+    if alias_prefix is None:
+        alias_prefix = prefix
+    for attr, field in annotation.model_fields.items():
+        # validation_alias takes precedence over alias for input parsing
+        validation_alias = getattr(field, "validation_alias", None)
+        if not isinstance(validation_alias, str):
+            validation_alias = field.alias or attr
+        field_loc = prefix + (attr,)
+        alias_loc = alias_prefix + (validation_alias,)
+        if field_loc != alias_loc:
+            reverse_map[field_loc] = alias_loc
+        # Recurse: field-name prefix for pydantic's loc, alias prefix for target
+        _build_body_alias_reverse(
+            reverse_map, field.annotation, field_loc, alias_loc, _visited
+        )
 
 
 def is_pydantic_model(cls: Any) -> bool:
