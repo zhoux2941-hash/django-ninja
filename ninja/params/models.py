@@ -1,3 +1,4 @@
+import json
 from abc import ABC, abstractmethod
 from typing import (
     TYPE_CHECKING,
@@ -16,7 +17,9 @@ from django.conf import settings
 from django.http import HttpRequest
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
+from typing_extensions import Annotated, get_args, get_origin
 
+from ninja.compatibility.util import UNION_TYPES
 from ninja.errors import HttpError
 from ninja.types import DictStrAny
 
@@ -170,6 +173,17 @@ class _HttpRequest(HttpRequest):
     body: bytes = b""
 
 
+def _is_str_type(annotation: Any) -> bool:
+    """Whether annotation resolves to ``str`` (incl. ``Optional[str]``/``Annotated[str]``)."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _is_str_type(get_args(annotation)[0])
+    if origin in UNION_TYPES:
+        non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+        return len(non_none) == 1 and _is_str_type(non_none[0])
+    return annotation is str
+
+
 class _MultiPartBodyModel(BodyModel):
     __ninja_body_params__: DictStrAny
 
@@ -183,8 +197,14 @@ class _MultiPartBodyModel(BodyModel):
         for name, annotation in cls.__ninja_body_params__.items():
             if name in request.POST:
                 data = request.POST[name]
-                if annotation is str and data[0] != '"' and data[-1] != '"':
-                    data = f'"{data}"'
+                # String-typed body params arrive as raw (non-JSON) text, so we
+                # JSON-encode them unless they already look JSON-quoted. json.dumps
+                # keeps strings containing quotes/backslashes valid and is safe for
+                # empty values (f-string/index-based quoting was not).
+                if _is_str_type(annotation) and not (
+                    len(data) >= 2 and data[0] == '"' and data[-1] == '"'
+                ):
+                    data = json.dumps(data)
                 req.body = data.encode()
                 results[name] = get_request_data(req, api, path_params)
         return results
