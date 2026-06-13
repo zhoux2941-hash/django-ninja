@@ -211,14 +211,16 @@ class Router:
         self.exclude_none = exclude_none
 
         self.path_operations: Dict[str, PathView] = {}
-        self._routers: List[Tuple[str, Router, Optional[List[str]]]] = []
+        self._routers: List[
+            Tuple[str, "Router", Optional[List[str]], Any, Any]
+        ] = []
         self._decorators: List[Tuple[Callable, DecoratorMode]] = []
 
     def _freeze(self) -> None:
         """Mark router as frozen - no more modifications allowed."""
         self._frozen = True
-        for _, child_router, _ in self._routers:
-            child_router._freeze()
+        for entry in self._routers:
+            entry[1]._freeze()
 
     def _check_not_frozen(self) -> None:
         """Raise error if attempting to modify a frozen router."""
@@ -551,15 +553,29 @@ class Router:
         Note: This method is primarily for internal use. For mounting routers to APIs,
         use NinjaAPI.add_router() which handles proper binding via BoundRouter.
 
+        This method does NOT mutate the template — it clones operations and applies
+        decorators to the clones, preserving the template for reuse.
+
         Args:
             prefix: URL prefix for all paths
             api: Optional API instance for generating URL names (for backward compat)
         """
-        # Ensure decorators are applied before generating URLs
-        self._apply_decorators_to_operations()
+        # Clone path operations and apply decorators WITHOUT mutating the template.
+        # This is critical for router reuse: if the same router is mounted to
+        # multiple APIs, the template must remain unmodified.
+        cloned_operations: Dict[str, PathView] = {}
+        for path, path_view in self.path_operations.items():
+            cloned_view = path_view.clone()
+            for operation in cloned_view.operations:
+                for decorator, mode in self._decorators:
+                    if mode == "view":
+                        operation.run = decorator(operation.run)  # type: ignore
+                    elif mode == "operation":
+                        operation.view_func = decorator(operation.view_func)
+            cloned_operations[path] = cloned_view
 
         prefix = replace_path_param_notation(prefix)
-        for path, path_view in self.path_operations.items():
+        for path, path_view in cloned_operations.items():
             for operation in path_view.operations:
                 path = replace_path_param_notation(path)
                 route = "/".join([i for i in (prefix, path) if i])
@@ -588,15 +604,11 @@ class Router:
             router = import_string(router)
             assert isinstance(router, Router)
 
-        # Store child router with its mount-time configuration
-        # Auth/throttle are stored on the child router template,
-        # but tags from add_router are stored separately to distinguish from Router(tags=...)
-        if auth != NOT_SET:
-            router.auth = auth
-        if throttle != NOT_SET:
-            router.throttle = throttle
-        # Store as (prefix, router, tags) - tags here are mount-level overrides
-        self._routers.append((prefix, router, tags))
+        # Store mount-level configuration WITHOUT mutating the child router.
+        # This allows the same child router to be mounted in different parents
+        # with different auth/throttle/tags settings.
+        # Format: (prefix, router, mount_tags, mount_auth, mount_throttle)
+        self._routers.append((prefix, router, tags, auth, throttle))
 
     def add_decorator(
         self,
@@ -666,8 +678,14 @@ class Router:
 
         # Build mounts for child routers
         child_mounts: List[RouterMount] = []
-        for child_prefix, child_router, child_mount_tags in self._routers:
-            child_path = normalize_path("/".join((prefix, child_prefix))).lstrip("/")
+        for entry in self._routers:
+            child_prefix, child_router, child_mount_tags = entry[0], entry[1], entry[2]
+            child_mount_auth = entry[3] if len(entry) > 3 else NOT_SET
+            child_mount_throttle = entry[4] if len(entry) > 4 else NOT_SET
+
+            child_path = normalize_path(
+                "/".join((prefix, child_prefix))
+            ).lstrip("/")
             mounts = child_router.build_routers(
                 child_path,
                 child_decorators,
@@ -675,9 +693,15 @@ class Router:
                 child_throttle,
                 child_tags,
             )
-            # Apply mount-level tags override to the first mount (the child router itself)
-            if mounts and child_mount_tags is not None:
-                mounts[0].tags = child_mount_tags
+            # Apply mount-level overrides to the first mount (the child router itself)
+            # These come from parent.add_router("/child", child, auth=X, throttle=Y, tags=Z)
+            if mounts:
+                if child_mount_auth is not NOT_SET:
+                    mounts[0].auth = child_mount_auth
+                if child_mount_throttle is not NOT_SET:
+                    mounts[0].throttle = child_mount_throttle
+                if child_mount_tags is not None:
+                    mounts[0].tags = child_mount_tags
             child_mounts.extend(mounts)
 
         return [mount, *child_mounts]

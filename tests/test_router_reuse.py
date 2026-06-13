@@ -626,7 +626,9 @@ class TestRouterAddRouterStringImport:
         parent.add_router("/test", child)
 
         assert len(parent._routers) == 1
-        _, added_child, mount_tags = parent._routers[0]
+        entry = parent._routers[0]
+        added_child = entry[1]
+        mount_tags = entry[2]
         assert isinstance(added_child, Router)
         assert added_child is child
         assert mount_tags is None  # No tags specified in add_router
@@ -841,3 +843,496 @@ class TestDecorateViewMultipleCalls:
         # Both decorators should be called
         assert "deco1" in calls
         assert "deco2" in calls
+
+
+class TestNestedRouterReuseAcrossAPIs:
+    """Test that nested routers work correctly when parent is mounted to multiple APIs."""
+
+    def test_nested_router_reuse_response(self):
+        """Nested child operations return correct responses on both API mounts."""
+        from ninja import Schema
+        from typing import List
+
+        class Item(Schema):
+            id: int
+            name: str
+
+        parent = Router(tags=["parent"])
+        child = Router(tags=["child"])
+
+        @child.get("/items", response=List[Item])
+        def list_items(request):
+            return [{"id": 1, "name": "nested"}]
+
+        parent.add_router("/child", child)
+
+        api1 = NinjaAPI(urls_namespace="nested-reuse-api1")
+        api1.add_router("/v1", parent)
+
+        api2 = NinjaAPI(urls_namespace="nested-reuse-api2")
+        api2.add_router("/v2", parent)
+
+        client1 = TestClient(api1)
+        client2 = TestClient(api2)
+
+        r1 = client1.get("/v1/child/items")
+        r2 = client2.get("/v2/child/items")
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert r1.json() == [{"id": 1, "name": "nested"}]
+        assert r2.json() == [{"id": 1, "name": "nested"}]
+
+    def test_nested_router_reuse_decorators(self):
+        """Decorators on parent apply correctly to child routes on both mounts."""
+        parent = Router()
+        child = Router()
+        calls = []
+
+        def tracking_decorator(func):
+            def wrapper(*args, **kwargs):
+                calls.append("parent-deco")
+                return func(*args, **kwargs)
+            return wrapper
+
+        parent.add_decorator(tracking_decorator, mode="operation")
+
+        @child.get("/test")
+        def child_op(request):
+            return {"ok": True}
+
+        parent.add_router("/child", child)
+
+        api1 = NinjaAPI(urls_namespace="nested-deco-api1")
+        api1.add_router("", parent)
+
+        api2 = NinjaAPI(urls_namespace="nested-deco-api2")
+        api2.add_router("", parent)
+
+        client1 = TestClient(api1)
+        client2 = TestClient(api2)
+
+        calls.clear()
+        r1 = client1.get("/child/test")
+        assert r1.status_code == 200
+        assert calls.count("parent-deco") == 1, f"Expected 1 call, got {calls}"
+
+        calls.clear()
+        r2 = client2.get("/child/test")
+        assert r2.status_code == 200
+        assert calls.count("parent-deco") == 1, f"Expected 1 call, got {calls}"
+
+
+class TestChildAuthThrottleIsolation:
+    """Test that add_router(auth=..., throttle=...) does NOT mutate child routers."""
+
+    def test_add_router_auth_does_not_mutate_child(self):
+        """Router.add_router(auth=X) should not change child.auth."""
+        parent = Router()
+        child = Router()
+
+        def my_auth(request):
+            return True
+
+        original_child_auth = child.auth
+        parent.add_router("/child", child, auth=my_auth)
+
+        # child.auth must NOT be mutated
+        assert child.auth is original_child_auth, (
+            "add_router(auth=...) mutated child router's auth"
+        )
+
+    def test_add_router_throttle_does_not_mutate_child(self):
+        """Router.add_router(throttle=X) should not change child.throttle."""
+        from ninja.throttling import BaseThrottle
+
+        class TestThrottle(BaseThrottle):
+            def allow_request(self, request):
+                return True
+            def wait(self):
+                return None
+
+        parent = Router()
+        child = Router()
+
+        original_child_throttle = child.throttle
+        parent.add_router("/child", child, throttle=TestThrottle())
+
+        # child.throttle must NOT be mutated
+        assert child.throttle is original_child_throttle, (
+            "add_router(throttle=...) mutated child router's throttle"
+        )
+
+    def test_child_reuse_different_auth(self):
+        """Same child mounted with different auth in different parents."""
+        def auth_a(request):
+            return "A"
+
+        def auth_b(request):
+            return "B"
+
+        child = Router()
+
+        @child.get("/whoami")
+        def whoami(request):
+            return {"auth": str(getattr(request, "auth", None))}
+
+        parent_a = Router()
+        parent_a.add_router("/child", child, auth=auth_a)
+
+        parent_b = Router()
+        parent_b.add_router("/child", child, auth=auth_b)
+
+        api_a = NinjaAPI(urls_namespace="auth-iso-a")
+        api_a.add_router("/a", parent_a)
+
+        api_b = NinjaAPI(urls_namespace="auth-iso-b")
+        api_b.add_router("/b", parent_b)
+
+        # Verify bound operations have different auth
+        bound_a = [b for b in api_a._get_bound_routers() if b.template is child][0]
+        bound_b = [b for b in api_b._get_bound_routers() if b.template is child][0]
+
+        for pv in bound_a.path_operations.values():
+            for op in pv.operations:
+                assert auth_a in op.auth_callbacks
+
+        for pv in bound_b.path_operations.values():
+            for op in pv.operations:
+                assert auth_b in op.auth_callbacks
+
+    def test_child_reuse_same_api_different_auth(self):
+        """Same child mounted with different auth on same API via different parents."""
+        def auth_admin(request):
+            return "admin"
+
+        def auth_public(request):
+            return "public"
+
+        child = Router()
+
+        @child.get("/data")
+        def get_data(request):
+            return {"ok": True}
+
+        parent_admin = Router()
+        parent_admin.add_router("/child", child, auth=auth_admin)
+
+        parent_public = Router()
+        parent_public.add_router("/child", child, auth=auth_public)
+
+        api = NinjaAPI(urls_namespace="same-api-auth-iso")
+        api.add_router("/admin", parent_admin)
+        api.add_router("/public", parent_public)
+
+        # Both mounts should work
+        client = TestClient(api)
+        r1 = client.get("/admin/child/data")
+        r2 = client.get("/public/child/data")
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+
+
+class TestRoutersTupleStability:
+    """Test that Router._routers remains valid after multiple builds."""
+
+    def test_routers_not_overwritten_after_api_urls(self):
+        """Router._routers should remain in original format after api.urls."""
+        parent = Router()
+        child = Router()
+
+        @child.get("/test")
+        def test_op(request):
+            return {"ok": True}
+
+        parent.add_router("/child", child)
+
+        # Store original _routers reference
+        original_routers = parent._routers
+        original_len = len(original_routers)
+
+        api1 = NinjaAPI(urls_namespace="tuple-stability-1")
+        api1.add_router("/v1", parent)
+        _ = api1.urls  # triggers build + freeze
+
+        # _routers should still be the same object with same format
+        assert parent._routers is original_routers
+        assert len(parent._routers) == original_len
+        # Should still be usable (5-tuple format)
+        entry = parent._routers[0]
+        assert len(entry) == 5
+
+    def test_build_routers_callable_multiple_times(self):
+        """Router.build_routers() can be called multiple times safely."""
+        parent = Router(tags=["p"])
+        child = Router(tags=["c"])
+
+        @child.get("/test")
+        def test_op(request):
+            return {"ok": True}
+
+        parent.add_router("/child", child)
+
+        # Call build_routers multiple times
+        mounts1 = parent.build_routers("/v1")
+        mounts2 = parent.build_routers("/v2")
+
+        assert len(mounts1) == 2  # parent + child
+        assert len(mounts2) == 2
+
+        # Both should have correct prefixes
+        assert mounts1[0].prefix == "/v1"
+        assert mounts1[1].prefix == "v1/child"
+        assert mounts2[0].prefix == "/v2"
+        assert mounts2[1].prefix == "v2/child"
+
+
+class TestUrlsPathsNonMutating:
+    """Test that Router.urls_paths() does not mutate the template."""
+
+    def test_urls_paths_does_not_apply_decorators_to_template(self):
+        """Calling urls_paths() should not modify template operations."""
+        router = Router()
+        decorator_calls = []
+
+        def tracking_decorator(func):
+            def wrapper(*args, **kwargs):
+                decorator_calls.append("called")
+                return func(*args, **kwargs)
+            return wrapper
+
+        router.add_decorator(tracking_decorator, mode="operation")
+
+        @router.get("/test")
+        def test_op(request):
+            return {"ok": True}
+
+        # Generate URL patterns (consume the generator)
+        patterns = list(router.urls_paths("/prefix"))
+        assert len(patterns) == 1
+
+        # Template operations should NOT have _applied_decorators tracking set
+        # (that was the old mutating behavior)
+        original_op = router.path_operations["/test"].operations[0]
+        assert not hasattr(original_op, "_applied_decorators"), (
+            "urls_paths() should not set _applied_decorators on template operations"
+        )
+
+        # Calling urls_paths again should work without double-applying decorators
+        patterns2 = list(router.urls_paths("/prefix2"))
+        assert len(patterns2) == 1
+
+    def test_urls_paths_works_after_bound_router(self):
+        """urls_paths() works correctly even after BoundRouter has been created."""
+        router = Router()
+
+        @router.get("/test")
+        def test_op(request):
+            return {"ok": True}
+
+        # First, create a BoundRouter via api.urls
+        api = NinjaAPI(urls_namespace="urls-after-bound")
+        api.add_router("", router)
+        _ = api.urls  # triggers binding + freeze
+
+        # Now call urls_paths directly (backward compat)
+        patterns = list(router.urls_paths("/direct"))
+        assert len(patterns) == 1
+
+
+class TestStreamingReuse:
+    """Test streaming (SSE/JSONL) works correctly with router reuse."""
+
+    def test_sse_reuse_different_apis(self):
+        """SSE streaming works on both API mounts."""
+        from ninja import Schema
+        from ninja.streaming import SSE
+
+        class Event(Schema):
+            type: str
+            data: str
+
+        router = Router()
+
+        @router.get("/events", response=SSE[Event])
+        def stream_events(request):
+            yield {"type": "msg", "data": "hello"}
+            yield {"type": "msg", "data": "world"}
+
+        api1 = NinjaAPI(urls_namespace="sse-api1")
+        api1.add_router("/v1", router)
+
+        api2 = NinjaAPI(urls_namespace="sse-api2")
+        api2.add_router("/v2", router)
+
+        client1 = TestClient(api1)
+        client2 = TestClient(api2)
+
+        r1 = client1.get("/v1/events")
+        r2 = client2.get("/v2/events")
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert "text/event-stream" in r1.headers.get("Content-Type", "")
+        assert "text/event-stream" in r2.headers.get("Content-Type", "")
+
+    def test_streaming_reuse_same_api(self):
+        """Streaming works when router is mounted twice on same API."""
+        from ninja import Schema
+        from ninja.streaming import SSE
+
+        class Item(Schema):
+            id: int
+
+        router = Router()
+
+        @router.get("/items", response=SSE[Item])
+        def stream_items(request):
+            yield {"id": 1}
+
+        api = NinjaAPI(urls_namespace="sse-same-api")
+        api.add_router("/a", router, url_name_prefix="a")
+        api.add_router("/b", router, url_name_prefix="b")
+
+        client = TestClient(api)
+
+        r1 = client.get("/a/items")
+        r2 = client.get("/b/items")
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+
+
+class TestResponseModelsReuse:
+    """Test response models work correctly with router reuse."""
+
+    def test_typed_response_reuse(self):
+        """Typed responses work correctly on both mounts."""
+        from ninja import Schema
+        from typing import List
+
+        class Item(Schema):
+            id: int
+            name: str
+
+        router = Router()
+
+        @router.get("/items", response=List[Item])
+        def list_items(request):
+            return [{"id": 1, "name": "test"}]
+
+        api1 = NinjaAPI(urls_namespace="typed-resp-api1")
+        api1.add_router("", router)
+
+        api2 = NinjaAPI(urls_namespace="typed-resp-api2")
+        api2.add_router("", router)
+
+        client1 = TestClient(api1)
+        client2 = TestClient(api2)
+
+        r1 = client1.get("/items")
+        r2 = client2.get("/items")
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert r1.json() == [{"id": 1, "name": "test"}]
+        assert r2.json() == [{"id": 1, "name": "test"}]
+
+    def test_multiple_status_codes_reuse(self):
+        """Multiple response status codes work on both mounts."""
+        from ninja import Schema
+
+        class Item(Schema):
+            id: int
+
+        router = Router()
+
+        @router.get("/item", response={200: Item, 404: dict})
+        def get_item(request):
+            return {"id": 42}
+
+        api = NinjaAPI(urls_namespace="multi-status-reuse")
+        api.add_router("/a", router, url_name_prefix="a")
+        api.add_router("/b", router, url_name_prefix="b")
+
+        client = TestClient(api)
+
+        r1 = client.get("/a/item")
+        r2 = client.get("/b/item")
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert r1.json() == {"id": 42}
+        assert r2.json() == {"id": 42}
+
+
+class TestRouterDefaultsReuse:
+    """Test router-level serialization defaults work with reuse."""
+
+    def test_exclude_none_reuse(self):
+        """Router-level exclude_none works on both mounts."""
+        from typing import Optional
+        from ninja import Schema
+
+        router = Router(exclude_none=True)
+
+        class ResponseModel(Schema):
+            id: int
+            name: Optional[str] = None
+
+        @router.get("/test", response=ResponseModel)
+        def test_op(request):
+            return {"id": 1}  # name defaults to None
+
+        api1 = NinjaAPI(urls_namespace="excl-none-api1")
+        api1.add_router("", router)
+
+        api2 = NinjaAPI(urls_namespace="excl-none-api2")
+        api2.add_router("", router)
+
+        client1 = TestClient(api1)
+        client2 = TestClient(api2)
+
+        r1 = client1.get("/test")
+        r2 = client2.get("/test")
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert "name" not in r1.json(), f"api1 should exclude None: {r1.json()}"
+        assert "name" not in r2.json(), f"api2 should exclude None: {r2.json()}"
+
+
+class TestOpenAPISchemaReuse:
+    """Test OpenAPI schema generation with router reuse."""
+
+    def test_openapi_schema_both_mounts(self):
+        """OpenAPI schema should include endpoints from both mounts."""
+        from ninja import Schema
+        from typing import List
+
+        class Item(Schema):
+            id: int
+
+        router = Router(tags=["shared"])
+
+        @router.get("/items", response=List[Item])
+        def list_items(request):
+            return []
+
+        api1 = NinjaAPI(urls_namespace="schema-reuse-1")
+        api1.add_router("/v1", router)
+
+        api2 = NinjaAPI(urls_namespace="schema-reuse-2")
+        api2.add_router("/v2", router)
+
+        schema1 = api1.get_openapi_schema(path_prefix="")
+        schema2 = api2.get_openapi_schema(path_prefix="")
+
+        assert "/v1/items" in schema1["paths"]
+        assert "/v2/items" in schema2["paths"]
+
+        # Verify response schema is present in both
+        resp1 = schema1["paths"]["/v1/items"]["get"]["responses"]
+        resp2 = schema2["paths"]["/v2/items"]["get"]["responses"]
+        assert 200 in resp1
+        assert 200 in resp2

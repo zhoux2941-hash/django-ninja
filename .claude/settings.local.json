@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_router_reuse.py -x -q)",
+      "Bash(python:*)"
+    ]
+  }
+}
