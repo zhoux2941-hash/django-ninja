@@ -210,8 +210,8 @@ class Operation:
         error = self._run_checks(request)
         if error:
             return error
+        temporal_response = self.api.create_temporal_response(request)
         try:
-            temporal_response = self.api.create_temporal_response(request)
             values = self._get_values(request, kw, temporal_response)
             result = self.view_func(request, **values)
             if self.stream_format:
@@ -222,7 +222,7 @@ class Operation:
                 msg = "Did you fail to use functools.wraps() in a decorator?"
                 msg = f"{e.args[0]}: {msg}" if e.args else msg
                 e.args = (msg,) + e.args[1:]
-            return self.api.on_exception(request, e)
+            return self.api.on_exception(request, e, temporal_response=temporal_response)
 
     def _validate_stream_item(self, item: Any, request: HttpRequest) -> str:
         """Validate a single stream item and return serialized JSON string."""
@@ -358,6 +358,15 @@ class Operation:
          - otherwise it's a body
         """
         if isinstance(result, HttpResponseBase):
+            # Merge headers/cookies that the view may have set on the temporal
+            # response (injected via the ``response: HttpResponse`` parameter)
+            # into the raw HttpResponse the view chose to return.
+            for key, value in temporal_response.items():
+                if key.lower() != "content-type" and key not in result:
+                    result[key] = value
+            for cookie_name, cookie in temporal_response.cookies.items():
+                if cookie_name not in result.cookies:
+                    result.cookies[cookie_name] = cookie
             return result
 
         status: int = 200
@@ -394,7 +403,10 @@ class Operation:
             )
 
         if response_model is None:
-            # Empty response.
+            # Empty response (e.g. 204 No Content) — strip the default
+            # JSON content-type since there is no body to describe.
+            if status == 204:
+                del temporal_response["Content-Type"]
             return temporal_response
 
         model_dump_kwargs = self._model_dump_kwargs(request, status)
@@ -482,8 +494,8 @@ class AsyncOperation(Operation):
         error = await self._run_checks(request)
         if error:
             return error
+        temporal_response = self.api.create_temporal_response(request)
         try:
-            temporal_response = self.api.create_temporal_response(request)
             values = self._get_values(request, kw, temporal_response)
             if self.stream_format:
                 result = self.view_func(request, **values)
@@ -493,7 +505,7 @@ class AsyncOperation(Operation):
             result = await self.view_func(request, **values)
             return self._result_to_response(request, result, temporal_response)
         except Exception as e:
-            return self.api.on_exception(request, e)
+            return self.api.on_exception(request, e, temporal_response=temporal_response)
 
     async def _async_stream_response(
         self,

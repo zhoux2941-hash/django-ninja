@@ -1,3 +1,4 @@
+import inspect
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -42,6 +43,7 @@ __all__ = ["NinjaAPI"]
 _E = TypeVar("_E", bound=Exception)
 Exc = Union[_E, Type[_E]]
 ExcHandler = Callable[[HttpRequest, Exc[_E]], HttpResponse]
+ExcHandlerWithTemporal = Callable[[HttpRequest, Exc[_E], HttpResponse], HttpResponse]
 
 
 class NinjaAPI:
@@ -95,7 +97,7 @@ class NinjaAPI:
         self.parser = parser or Parser()
         self.openapi_extra = openapi_extra or {}
 
-        self._exception_handlers: Dict[Exc, ExcHandler] = {}
+        self._exception_handlers: Dict[Exc, Union[ExcHandler, ExcHandlerWithTemporal]] = {}
         self.set_default_exception_handlers()
 
         self.auth: Optional[Union[Sequence[Callable], NOT_SET_TYPE]]
@@ -548,7 +550,7 @@ class NinjaAPI:
         status: Optional[int] = None,
         temporal_response: Optional[HttpResponse] = None,
     ) -> HttpResponse:
-        if temporal_response:
+        if temporal_response and status is None:
             status = temporal_response.status_code
         assert status
 
@@ -556,6 +558,7 @@ class NinjaAPI:
 
         if temporal_response:
             response = temporal_response
+            response.status_code = status
             response.content = content
         else:
             response = HttpResponse(
@@ -593,7 +596,9 @@ class NinjaAPI:
         return operation.view_func.__name__
 
     def add_exception_handler(
-        self, exc_class: Type[_E], handler: ExcHandler[_E]
+        self,
+        exc_class: Type[_E],
+        handler: Union[ExcHandler[_E], ExcHandlerWithTemporal[_E]],
     ) -> None:
         assert issubclass(exc_class, Exception)
         self._exception_handlers[exc_class] = handler
@@ -610,10 +615,25 @@ class NinjaAPI:
     def set_default_exception_handlers(self) -> None:
         set_default_exc_handlers(self)
 
-    def on_exception(self, request: HttpRequest, exc: Exc[_E]) -> HttpResponse:
+    def on_exception(
+        self,
+        request: HttpRequest,
+        exc: Exc[_E],
+        *,
+        temporal_response: Optional[HttpResponse] = None,
+    ) -> HttpResponse:
         handler = self._lookup_exception_handler(exc)
         if handler is None:
             raise exc
+        # Support handlers that accept the temporal response as a third
+        # positional argument (backward-compatible with 2-arg handlers).
+        if temporal_response is not None:
+            try:
+                sig = inspect.signature(handler)
+                if len(sig.parameters) >= 3:
+                    return handler(request, exc, temporal_response)
+            except (ValueError, TypeError):
+                pass
         return handler(request, exc)
 
     def validation_error_from_error_contexts(

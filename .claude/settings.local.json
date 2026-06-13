@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_temporal_response.py -v)",
+      "Bash(python -c \":*)",
+      "Bash(python -m pytest tests/test_temporal_response.py::test_exception_handler_3arg_receives_temporal -v -s)",
+      "Bash(python -m pytest tests/test_temporal_response.py::test_exception_handler_3arg_receives_temporal -v -s --tb=long)",
+      "Bash(python -m pytest tests/ -x --ignore=tests/mypy_test.py -q)",
+      "Bash(python -m pytest tests/ --ignore=tests/mypy_test.py -q)"
+    ]
+  }
+}
