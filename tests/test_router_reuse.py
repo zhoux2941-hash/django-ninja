@@ -12,6 +12,7 @@ These tests verify that:
 import pytest
 
 from ninja import NinjaAPI, Router
+from ninja.constants import NOT_SET
 from ninja.errors import ConfigError
 from ninja.operation import Operation, PathView
 from ninja.testing import TestClient
@@ -626,10 +627,16 @@ class TestRouterAddRouterStringImport:
         parent.add_router("/test", child)
 
         assert len(parent._routers) == 1
-        _, added_child, mount_tags = parent._routers[0]
+        prefix, added_child, mount_auth, mount_throttle, mount_tags = parent._routers[
+            0
+        ]
+        assert prefix == "/test"
         assert isinstance(added_child, Router)
         assert added_child is child
-        assert mount_tags is None  # No tags specified in add_router
+        # No mount-level overrides were specified in add_router
+        assert mount_auth is NOT_SET
+        assert mount_throttle is NOT_SET
+        assert mount_tags is None
 
 
 class TestBuildRoutersEdgeCases:
@@ -789,13 +796,24 @@ class TestRouterAddRouterWithThrottle:
         def test_op(request):
             return {"ok": True}
 
-        parent.add_router("/child", child, throttle=TestThrottle())
+        throttle = TestThrottle()
+        parent.add_router("/child", child, throttle=throttle)
 
-        # Verify throttle was set on child
-        assert child.throttle is not None
+        # The child template MUST NOT be mutated (this would corrupt reuse) -
+        # the override is stored as a mount-level setting instead.
+        assert child.throttle is NOT_SET
+        assert parent._routers[0][3] is throttle
 
         api = NinjaAPI(urls_namespace="throttle-add-router-test")
         api.add_router("", parent)
+        _ = api.urls
+
+        # The throttle is resolved onto the child's bound operations.
+        bound_routers = api._get_bound_routers()
+        child_bound = next(b for b in bound_routers if b.template is child)
+        for path_view in child_bound.path_operations.values():
+            for op in path_view.operations:
+                assert op.throttle_objects == [throttle]
 
         client = TestClient(api)
         response = client.get("/child/test")

@@ -218,6 +218,65 @@ Great! Now go have a look at the automatically generated docs:
 
 ![Swagger UI Nested Routers](../img/nested-routers-swagger.png)
 
+### Inheritance in nested routers
+
+`auth`, `throttle`, `tags` and decorators configured on a parent (or on the
+`api` itself) are inherited by every router and operation nested below it.
+**Django Ninja** resolves the effective value of each setting *once per mount*
+and uses that single value both to enforce authentication/throttling at runtime
+**and** to build the OpenAPI schema — so the two can never disagree, no matter
+how deep you nest or how many times you mount the same router.
+
+**`auth` and `throttle` — replace semantics** (the most specific setting wins):
+
+```
+operation-level
+  > this mount's override:  add_router("...", router, auth=...)
+    > the router's own:     Router(auth=...)
+      > inherited from the parent router
+        > api-level:        NinjaAPI(auth=...)
+```
+
+The first setting that is present wins. Passing `auth=None` is an explicit
+value meaning *"no authentication here"*: it overrides anything inherited and
+is propagated to children — it does **not** fall back to the API-level `auth`.
+
+**`tags` — accumulate semantics:** an operation's effective tags are the
+inherited tags followed by the router's own tags, de-duplicated and kept in
+order. Because the *accumulated* value is what gets inherited further down, a
+grandparent's tags survive to any depth:
+
+```python
+gp = Router(tags=["gp"])
+p = Router(tags=["p"])
+c = Router(tags=["c"])
+
+@c.get("/leaf")
+def leaf(request):
+    return {"ok": True}
+
+p.add_router("/c", c)
+gp.add_router("/p", p)
+api.add_router("/gp", gp)
+
+# effective tags for /gp/p/c/leaf  ->  ["gp", "p", "c"]
+```
+
+Passing `tags=` to `add_router()` is an **override**: it replaces the
+inherited+own set for that mount and becomes the new baseline that descendants
+accumulate from. Operation-level `tags=` win outright and are never merged with
+router tags.
+
+**decorators — accumulate semantics:** decorators added with
+`router.add_decorator()` accumulate down the tree; a router's own decorator
+wraps *outermost* (runs first), followed by the parent's, then the
+grandparent's.
+
+**Re-mounting is isolated.** Mounting the same router under two parents, or in
+two different `NinjaAPI` instances, with different `auth` / `throttle` / `tags`
+never leaks one mount's configuration onto another: the router template is not
+mutated, and each mount resolves its own effective values independently.
+
 ### Nested url parameters
 
 You can also use url parameters in nested routers by adding `= Path(...)` to the function parameters:

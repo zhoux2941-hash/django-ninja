@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_auth_inheritance_routers.py tests/test_auth_routers.py tests/test_router_reuse.py tests/test_auth_global.py tests/test_throttling.py tests/test_router_add_router.py -q)",
+      "Bash(python -m pytest tests/test_router_nested_inheritance.py tests/test_router_reuse.py -q)",
+      "Bash(python -m pytest tests/ -q --ignore=tests/test_orm_schemas.py)",
+      "Bash(python _demo_nested_routers.py)"
+    ]
+  }
+}

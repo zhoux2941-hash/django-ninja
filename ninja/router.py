@@ -31,6 +31,26 @@ if TYPE_CHECKING:
 __all__ = ["Router", "RouterMount", "BoundRouter"]
 
 
+def _merge_tags(
+    inherited_tags: Optional[List[str]], own_tags: Optional[List[str]]
+) -> Optional[List[str]]:
+    """
+    Accumulate inherited tags with a router's own tags (issue #794).
+
+    Order is preserved (inherited first, then own) and duplicates are removed so
+    that re-declaring the same tag at multiple levels - or mounting a router more
+    than once - never produces duplicated entries. Returns ``None`` when the
+    result is empty so callers can keep distinguishing "no tags" from "[]".
+    """
+    if not inherited_tags and not own_tags:
+        return None
+    merged: List[str] = []
+    for tag in (*(inherited_tags or []), *(own_tags or [])):
+        if tag not in merged:
+            merged.append(tag)
+    return merged or None
+
+
 @dataclass
 class RouterMount:
     """
@@ -39,21 +59,27 @@ class RouterMount:
     This class stores the mount-time configuration without mutating the
     original Router template, enabling router reuse across multiple APIs
     or multiple mount points within the same API.
+
+    ``auth``, ``throttle`` and ``tags`` hold the *fully resolved effective*
+    values for this mount (already accounting for the mount-level override,
+    the router's own settings and everything inherited from parent routers).
+    They are computed once in :meth:`Router.build_routers` so that the value
+    enforced at runtime and the value shown in the OpenAPI schema can never
+    diverge. See :meth:`Router.build_routers` for the precedence rules.
     """
 
     template: "Router"
     prefix: str
     url_name_prefix: Optional[str] = None
+    # Resolved effective settings for this mount (NOT mount-level overrides):
     auth: Any = NOT_SET
     throttle: Any = NOT_SET
     tags: Optional[List[str]] = None
+    # Decorators inherited from ancestor routers/API (this router's own
+    # decorators are appended on top when operations are bound).
     inherited_decorators: List[Tuple[Callable, DecoratorMode]] = field(
         default_factory=list
     )
-    # Inherited auth/throttle/tags from parent routers (for nested router inheritance)
-    inherited_auth: Any = NOT_SET
-    inherited_throttle: Any = NOT_SET
-    inherited_tags: Optional[List[str]] = None
 
 
 class BoundRouter:
@@ -71,43 +97,14 @@ class BoundRouter:
         self.prefix = mount.prefix
         self.url_name_prefix = mount.url_name_prefix
 
-        # Effective settings priority:
-        # 1. mount override (from api.add_router auth/throttle/tags params on this specific mount)
-        # 2. template's own settings (set on the Router itself)
-        # 3. inherited from parent (for nested routers where parent has auth)
-        if mount.auth is not NOT_SET:
-            self.auth = mount.auth
-        elif mount.template.auth is not NOT_SET:
-            self.auth = mount.template.auth
-        elif mount.inherited_auth is not NOT_SET:
-            self.auth = mount.inherited_auth
-        else:
-            self.auth = NOT_SET
-
-        if mount.throttle is not NOT_SET:
-            self.throttle = mount.throttle
-        elif mount.template.throttle is not NOT_SET:
-            self.throttle = mount.template.throttle
-        elif mount.inherited_throttle is not NOT_SET:
-            self.throttle = mount.inherited_throttle
-        else:
-            self.throttle = NOT_SET
-
-        # Tags handling (issue #794):
-        # - mount.tags (from add_router call) = explicit override, use as-is
-        # - Otherwise, accumulate: inherited tags + template's own tags
-        self.tags: Optional[List[str]]
-        if mount.tags is not None:
-            # Explicit tags from add_router() call - use as override
-            self.tags = mount.tags
-        else:
-            # Accumulate inherited tags with template's own tags
-            accumulated_tags: List[str] = []
-            if mount.inherited_tags is not None:
-                accumulated_tags.extend(mount.inherited_tags)
-            if mount.template.tags is not None:
-                accumulated_tags.extend(mount.template.tags)
-            self.tags = accumulated_tags or None
+        # Effective settings are already fully resolved in Router.build_routers
+        # (single source of truth, shared by runtime dispatch and the OpenAPI
+        # schema). Note: ``auth`` may legitimately be ``None`` here, meaning
+        # "explicitly no auth" - that is distinct from ``NOT_SET`` and must
+        # suppress the API-level auth fallback in ``_bind_operations``.
+        self.auth = mount.auth
+        self.throttle = mount.throttle
+        self.tags: Optional[List[str]] = mount.tags
 
         # Clone operations and apply decorators
         self.path_operations: Dict[str, PathView] = {}
@@ -211,13 +208,19 @@ class Router:
         self.exclude_none = exclude_none
 
         self.path_operations: Dict[str, PathView] = {}
-        self._routers: List[Tuple[str, Router, Optional[List[str]]]] = []
+        # Each child mount: (prefix, router, mount_auth, mount_throttle, mount_tags)
+        # mount_* are per-mount overrides supplied to add_router(); they are
+        # stored here rather than mutated onto the child template so the same
+        # router can be safely mounted multiple times / under multiple parents.
+        self._routers: List[
+            Tuple[str, "Router", Any, Any, Optional[List[str]]]
+        ] = []
         self._decorators: List[Tuple[Callable, DecoratorMode]] = []
 
     def _freeze(self) -> None:
         """Mark router as frozen - no more modifications allowed."""
         self._frozen = True
-        for _, child_router, _ in self._routers:
+        for _prefix, child_router, *_overrides in self._routers:
             child_router._freeze()
 
     def _check_not_frozen(self) -> None:
@@ -588,15 +591,13 @@ class Router:
             router = import_string(router)
             assert isinstance(router, Router)
 
-        # Store child router with its mount-time configuration
-        # Auth/throttle are stored on the child router template,
-        # but tags from add_router are stored separately to distinguish from Router(tags=...)
-        if auth != NOT_SET:
-            router.auth = auth
-        if throttle != NOT_SET:
-            router.throttle = throttle
-        # Store as (prefix, router, tags) - tags here are mount-level overrides
-        self._routers.append((prefix, router, tags))
+        # Store the child together with the mount-level overrides supplied to
+        # this specific add_router() call. We deliberately do NOT mutate
+        # ``router.auth`` / ``router.throttle`` here: mutating the template
+        # corrupts the router for any other mount (the last add_router() call
+        # would win for every mount point). Instead the overrides are resolved
+        # per-mount in build_routers().
+        self._routers.append((prefix, router, auth, throttle, tags))
 
     def add_decorator(
         self,
@@ -623,19 +624,55 @@ class Router:
         inherited_auth: Any = NOT_SET,
         inherited_throttle: Any = NOT_SET,
         inherited_tags: Optional[List[str]] = None,
+        mount_auth: Any = NOT_SET,
+        mount_throttle: Any = NOT_SET,
+        mount_tags: Optional[List[str]] = None,
     ) -> List[RouterMount]:
         """
         Build mount configurations for this router and all child routers.
 
         This method does NOT mutate any router state - it returns a list of
-        RouterMount objects that describe how to bind routers to an API.
+        RouterMount objects that describe how to bind routers to an API. It is
+        the single place where the effective auth/throttle/tags/decorators of a
+        mount are resolved, so the runtime behavior and the OpenAPI schema are
+        always computed from the exact same values.
+
+        Inheritance precedence (highest priority first):
+
+        * **auth / throttle** (replace semantics)::
+
+              operation-level  >  this-mount override (add_router(..., auth=))
+              >  the router's own Router(auth=...)  >  value inherited from the
+              parent router  >  API-level auth/throttle
+
+          ``auth=None`` is a *real* value meaning "explicitly no authentication";
+          it overrides anything inherited and is propagated to children (the
+          operation-level fallback to API auth is handled in
+          ``BoundRouter._bind_operations``).
+
+        * **tags** (accumulate semantics): a mount-level override
+          (``add_router(..., tags=)``) replaces the inherited+own set; otherwise
+          the effective tags are ``inherited tags + this router's own tags``
+          (order preserved, de-duplicated). The *resolved* (accumulated) value
+          is what gets inherited by descendants - this is what makes tags stable
+          regardless of nesting depth.
+
+        * **decorators** (accumulate semantics): ``inherited decorators + this
+          router's own decorators``; own decorators wrap outermost.
+
+        The resolved value of every node is what is passed down as the
+        ``inherited_*`` value of its children, guaranteeing a stable rule no
+        matter how deep the nesting goes or how many times a router is mounted.
 
         Args:
             prefix: The URL prefix for this router
             inherited_decorators: Decorators inherited from parent routers/API
-            inherited_auth: Auth inherited from parent routers
-            inherited_throttle: Throttle inherited from parent routers
-            inherited_tags: Tags inherited from parent routers
+            inherited_auth: Resolved auth of the parent router (NOT_SET at top)
+            inherited_throttle: Resolved throttle of the parent router
+            inherited_tags: Resolved tags of the parent router
+            mount_auth: Per-mount auth override for *this* router
+            mount_throttle: Per-mount throttle override for *this* router
+            mount_tags: Per-mount tags override for *this* router
 
         Returns:
             List of RouterMount configurations for this router and all descendants
@@ -643,41 +680,61 @@ class Router:
         if inherited_decorators is None:
             inherited_decorators = []
 
-        # Create mount configuration for this router
+        # --- Resolve the effective settings for THIS mount (single source of
+        # truth, consumed unchanged by BoundRouter for both runtime and schema).
+        if mount_auth is not NOT_SET:
+            effective_auth = mount_auth
+        elif self.auth is not NOT_SET:
+            effective_auth = self.auth
+        else:
+            effective_auth = inherited_auth
+
+        if mount_throttle is not NOT_SET:
+            effective_throttle = mount_throttle
+        elif self.throttle is not NOT_SET:
+            effective_throttle = self.throttle
+        else:
+            effective_throttle = inherited_throttle
+
+        if mount_tags is not None:
+            # Explicit override from add_router() replaces inherited + own.
+            effective_tags = list(mount_tags)
+        else:
+            effective_tags = _merge_tags(inherited_tags, self.tags)
+
+        effective_decorators = inherited_decorators + self._decorators
+
+        # Create mount configuration for this router with the resolved values.
         mount = RouterMount(
             template=self,
             prefix=prefix,
+            auth=effective_auth,
+            throttle=effective_throttle,
+            tags=list(effective_tags) if effective_tags is not None else None,
             inherited_decorators=list(inherited_decorators),
-            inherited_auth=inherited_auth,
-            inherited_throttle=inherited_throttle,
-            inherited_tags=inherited_tags,
         )
 
-        # Calculate values to pass to children
-        child_decorators = inherited_decorators + self._decorators
-
-        # For auth/throttle/tags, effective value is used for children:
-        # priority: this router's own setting > inherited
-        child_auth = self.auth if self.auth is not NOT_SET else inherited_auth
-        child_throttle = (
-            self.throttle if self.throttle is not NOT_SET else inherited_throttle
-        )
-        child_tags = self.tags if self.tags is not None else inherited_tags
-
-        # Build mounts for child routers
+        # Build mounts for child routers. The resolved values of this node are
+        # passed down as the children's inherited_* values.
         child_mounts: List[RouterMount] = []
-        for child_prefix, child_router, child_mount_tags in self._routers:
+        for (
+            child_prefix,
+            child_router,
+            child_mount_auth,
+            child_mount_throttle,
+            child_mount_tags,
+        ) in self._routers:
             child_path = normalize_path("/".join((prefix, child_prefix))).lstrip("/")
             mounts = child_router.build_routers(
                 child_path,
-                child_decorators,
-                child_auth,
-                child_throttle,
-                child_tags,
+                effective_decorators,
+                inherited_auth=effective_auth,
+                inherited_throttle=effective_throttle,
+                inherited_tags=effective_tags,
+                mount_auth=child_mount_auth,
+                mount_throttle=child_mount_throttle,
+                mount_tags=child_mount_tags,
             )
-            # Apply mount-level tags override to the first mount (the child router itself)
-            if mounts and child_mount_tags is not None:
-                mounts[0].tags = child_mount_tags
             child_mounts.extend(mounts)
 
         return [mount, *child_mounts]
