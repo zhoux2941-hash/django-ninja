@@ -264,6 +264,21 @@ class Query(Param):  # type: ignore[misc]
 class Header(Param):  # type: ignore[misc]
     _model = HeaderModel
 
+    def __init__(
+        self,
+        default: Any = ...,
+        *,
+        convert_underscores: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        # When no explicit alias is given, the parameter name's underscores are
+        # converted to hyphens so that the OpenAPI name, the runtime lookup key
+        # and pydantic validation all agree on the canonical HTTP header name.
+        # The actual conversion happens in ViewSignature once the param name is
+        # known; here we only record the preference.
+        self.convert_underscores = convert_underscores
+        super().__init__(default, **kwargs)
+
 
 class Cookie(Param):  # type: ignore[misc]
     _model = CookieModel

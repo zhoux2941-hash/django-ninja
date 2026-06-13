@@ -17,6 +17,7 @@ from ninja.params.models import (
     Body,
     File,
     Form,
+    Header,
     Param,
     Path,
     Query,
@@ -301,6 +302,20 @@ class ViewSignature:
         # wrap it in Optional to allow None values in Pydantic v2
         if default is None and not is_optional_type(annotation):
             annotation = Optional[annotation]
+
+        # Header params follow the canonical hyphenated HTTP header name.
+        # When no explicit alias is set, convert the python name's underscores
+        # to hyphens so that the OpenAPI parameter name, the runtime lookup key
+        # and pydantic validation all key off the very same name.
+        if (
+            isinstance(param_source, Header)
+            and getattr(param_source, "convert_underscores", False)
+            and not param_source.alias
+        ):
+            header_alias = name.replace("_", "-")
+            param_source.alias = header_alias
+            param_source.validation_alias = header_alias
+            param_source.serialization_alias = header_alias
 
         return FuncParam(
             name, param_source.alias or name, param_source, annotation, is_collection

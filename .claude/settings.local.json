@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import django; print\\(''django'', django.get_version\\(\\)\\); import django.http.request as r, inspect; src=inspect.getsource\\(r.HttpHeaders\\); print\\(src\\)\")",
+      "Bash(python -c \":*)",
+      "Bash(PYTHONPATH=. python -m pytest tests/test_request.py -q)",
+      "Bash(PYTHONPATH=. python -m pytest tests/ -q)",
+      "Bash(PYTHONPATH=. python -m pytest tests/test_header_param_names.py -v)",
+      "Bash(ruff format:*)",
+      "Bash(ruff check:*)",
+      "Bash(mypy ninja:*)"
+    ]
+  }
+}

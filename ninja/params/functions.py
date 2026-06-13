@@ -90,6 +90,7 @@ def Header(  # noqa: N802
     default: Any = ...,
     *,
     alias: Optional[str] = None,
+    convert_underscores: bool = True,
     title: Optional[str] = None,
     description: Optional[str] = None,
     gt: Optional[float] = None,
@@ -108,6 +109,7 @@ def Header(  # noqa: N802
     return models.Header(
         default,
         alias=alias,
+        convert_underscores=convert_underscores,
         title=title,
         description=description,
         gt=gt,
