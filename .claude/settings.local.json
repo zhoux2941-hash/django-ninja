@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python _repro_loc.py)",
+      "Bash(python _probe_loc.py)",
+      "Bash(python -m pytest tests/test_with_django/test_multi_param_parsing.py -q)",
+      "Bash(rm -f _repro_loc.py _probe_loc.py)",
+      "Bash(python -m pytest -q)",
+      "Bash(python -m pytest \"tests/test_pagination.py::test_11_max_limit_set_and_exceeded\" -q)"
+    ]
+  }
+}

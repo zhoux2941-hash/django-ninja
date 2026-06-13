@@ -169,3 +169,71 @@ def test_data_round_trip_with_django_client(path, client_args):
     response = django_client.post(**kwargs)
     assert response.json() == expected_response
     assert response.status_code == 200
+
+
+# The same logical schema (``nested-data`` -> d2 -> d3 -> foo3, a required int)
+# is parsed from every supported source.  Each request makes only ``foo3``
+# invalid (all other required fields are valid) so that exactly one validation
+# error is produced per source.
+invalid_nested_field_args = {
+    "query": {"path": "/test-multi-query?i=1&foo=11&bar2=22bar&foo3=x"},
+    "path": {"path": "/test-multi-path/1/a-str/44/44bar/11/11bar/22/22bar/x/33bar/"},
+    "header": {
+        "path": "/test-multi-header",
+        "headers": {"i": 1, "foo": 11, "bar2": "22bar", "foo3": "x"},
+    },
+    "cookie": {
+        "path": "/test-multi-cookie",
+        "COOKIES": {"i": 1, "foo": 11, "bar2": "22bar", "foo3": "x"},
+    },
+    "form": {
+        "path": "/test-multi-form",
+        "POST": {"i": 1, "foo": 11, "bar2": "22bar", "foo3": "x"},
+    },
+    "body": {
+        "path": "/test-multi-body",
+        "json": {
+            "i": 1,
+            "data": {},
+            "nested-data": {"foo": 11, "d2": {"bar2": "22bar", "d3": {"foo3": "x"}}},
+        },
+    },
+}
+
+# Source prefix + the alias-preserving, fully-nested path to the failing field.
+EXPECTED_NESTED_LOC_TAIL = ["nested-data", "d2", "d3", "foo3"]
+
+
+@pytest.mark.parametrize("source, client_args", tuple(invalid_nested_field_args.items()))
+def test_validation_error_loc_is_consistent_across_sources(source, client_args):
+    """The loc of a nested-field error is ``[source, *path]`` for every source,
+    where ``path`` (including the ``nested-data`` alias and the d2/d3 nesting)
+    is identical regardless of where the param was parsed from."""
+    response = ninja_client.post(**client_args)
+
+    assert response.status_code == 422, response.json()
+    detail = response.json()["detail"]
+    assert len(detail) == 1, detail
+
+    error = detail[0]
+    assert error["type"] == "int_parsing"
+    assert error["loc"] == [source, *EXPECTED_NESTED_LOC_TAIL]
+
+
+def test_validation_error_loc_tail_identical_for_all_sources():
+    """Cross-source proof: stripping the source prefix yields the exact same
+    nested path (loc shape, alias and nesting all aligned) for every source."""
+    tails = {}
+    for source, client_args in invalid_nested_field_args.items():
+        response = ninja_client.post(**client_args)
+        assert response.status_code == 422, (source, response.json())
+
+        detail = response.json()["detail"]
+        assert len(detail) == 1, (source, detail)
+
+        loc = detail[0]["loc"]
+        assert loc[0] == source, (source, loc)
+        tails[source] = loc[1:]
+
+    # every source collapses to one and the same nested path
+    assert set(map(tuple, tails.values())) == {tuple(EXPECTED_NESTED_LOC_TAIL)}, tails

@@ -624,9 +624,11 @@ class NinjaAPI:
             model = context.model
             e = context.pydantic_validation_error
             for i in e.errors(include_url=False):
-                i["loc"] = (
-                    model.__ninja_param_source__,
-                ) + model.__ninja_flatten_map_reverse__.get(i["loc"], i["loc"])
+                # Prefix the error location with the param source, keeping
+                # pydantic's full native path. Not collapsing nested fields to
+                # their leaf name keeps `loc` consistent across sources (and
+                # preserves list indices / nested branches).
+                i["loc"] = (model.__ninja_param_source__,) + tuple(i["loc"])
                 # removing pydantic hints
                 del i["input"]  # type: ignore
                 if (

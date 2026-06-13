@@ -140,7 +140,6 @@ class ViewSignature:
             cls_name: str = param_cls.__name__ + "Params"
             attrs = {i.name: i.source for i in args}
             attrs["__ninja_param_source__"] = param_cls._param_source()
-            attrs["__ninja_flatten_map_reverse__"] = {}
 
             if attrs["__ninja_param_source__"] == "file":
                 pass
@@ -152,11 +151,7 @@ class ViewSignature:
                 "cookie",
                 "path",
             }:
-                flatten_map = self._args_flatten_map(args)
-                attrs["__ninja_flatten_map__"] = flatten_map
-                attrs["__ninja_flatten_map_reverse__"] = {
-                    v: (k,) for k, v in flatten_map.items()
-                }
+                attrs["__ninja_flatten_map__"] = self._args_flatten_map(args)
 
             else:
                 assert attrs["__ninja_param_source__"] == "body"

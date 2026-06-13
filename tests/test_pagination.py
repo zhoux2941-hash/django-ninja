@@ -609,7 +609,7 @@ def test_11_max_limit_set_and_exceeded():
         "detail": [
             {
                 "ctx": {"le": 1000},
-                "loc": ["query", "limit"],
+                "loc": ["query", "ninja_pagination", "limit"],
                 "msg": "Input should be less than or equal to 1000",
                 "type": "less_than_equal",
             }
