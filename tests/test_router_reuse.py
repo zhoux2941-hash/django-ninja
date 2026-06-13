@@ -12,6 +12,7 @@ These tests verify that:
 import pytest
 
 from ninja import NinjaAPI, Router
+from ninja.constants import NOT_SET
 from ninja.errors import ConfigError
 from ninja.operation import Operation, PathView
 from ninja.testing import TestClient
@@ -626,10 +627,19 @@ class TestRouterAddRouterStringImport:
         parent.add_router("/test", child)
 
         assert len(parent._routers) == 1
-        _, added_child, mount_tags = parent._routers[0]
+        (
+            added_prefix,
+            added_child,
+            mount_tags,
+            mount_auth,
+            mount_throttle,
+        ) = parent._routers[0]
+        assert added_prefix == "/test"
         assert isinstance(added_child, Router)
         assert added_child is child
         assert mount_tags is None  # No tags specified in add_router
+        assert mount_auth is NOT_SET
+        assert mount_throttle is NOT_SET
 
 
 class TestBuildRoutersEdgeCases:
@@ -791,11 +801,16 @@ class TestRouterAddRouterWithThrottle:
 
         parent.add_router("/child", child, throttle=TestThrottle())
 
-        # Verify throttle was set on child
-        assert child.throttle is not None
+        # Throttle should be stored as mount-level override, NOT on template
+        assert child.throttle is NOT_SET
 
         api = NinjaAPI(urls_namespace="throttle-add-router-test")
         api.add_router("", parent)
+
+        # Verify bound router has throttle applied
+        bound_routers = api._get_bound_routers()
+        child_bound = next(b for b in bound_routers if b.template is child)
+        assert child_bound.throttle is not None
 
         client = TestClient(api)
         response = client.get("/child/test")

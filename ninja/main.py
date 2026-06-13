@@ -487,24 +487,16 @@ class NinjaAPI:
                 )
 
                 # Build mount configurations (non-mutating)
-                # Pass auth/throttle/tags so they can be inherited by children
+                # Pass auth/throttle/tags as mount-level overrides so that
+                # build_routers() can apply them consistently for the router
+                # itself AND propagate effective values to descendants.
                 mounts = router.build_routers(
                     prefix,
                     api_decorators,
-                    inherited_auth=auth,
-                    inherited_throttle=throttle,
-                    inherited_tags=tags,
+                    _mount_auth=auth,
+                    _mount_throttle=throttle,
+                    _mount_tags=tags,
                 )
-
-                # Apply mount-level overrides to the first (parent) mount
-                # build_routers() always returns at least one mount (the router itself)
-                first_mount = mounts[0]
-                if auth is not NOT_SET:
-                    first_mount.auth = auth
-                if throttle is not NOT_SET:
-                    first_mount.throttle = throttle
-                if tags is not None:
-                    first_mount.tags = tags
 
                 # Apply url_name_prefix to all mounts
                 if url_name_prefix is not None:

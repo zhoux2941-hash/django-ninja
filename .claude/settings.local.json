@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_nested_router_inheritance.py -v)",
+      "Bash(python -m pytest tests/test_auth_inheritance_routers.py tests/test_router_reuse.py tests/test_add_decorator.py -v)",
+      "Bash(ls:*)",
+      "Bash(python -m pytest tests/test_nested_router_inheritance.py tests/test_auth_inheritance_routers.py tests/test_router_reuse.py tests/test_add_decorator.py -v)",
+      "Bash(python -m pytest --tb=short)"
+    ]
+  }
+}
