@@ -140,67 +140,60 @@ class Operation:
             for callback in callbacks:
                 callback(self)
 
+    # Mutable containers that each mount must own its own copy of, so that
+    # binding one mount never mutates another mount (or the template).
+    _CLONE_COPY_LISTS = ("methods", "auth_callbacks", "throttle_objects")
+    _CLONE_COPY_DICTS = ("response_models", "openapi_extra")
+
     def clone(self) -> "Operation":
         """
         Create a fresh copy of this operation for binding to an API.
 
-        This method is used when mounting the same router multiple times
-        to ensure each mount has independent operation instances.
+        Used when mounting the same router multiple times so that each mount
+        owns independent operation instances.
+
+        The clone starts as a *full* shallow copy of the instance state. This
+        is deliberate: response/streaming metadata (``response_models``,
+        ``stream_format``, ``stream_item_model``) and any attribute contributed
+        by ``_ninja_contribute_to_operation`` callbacks (e.g. pagination) are
+        carried over automatically and can never be silently dropped when new
+        fields are added to ``__init__``. We then only override what must not
+        be shared:
+
+        * ``api`` - per-binding runtime state, set later in ``BoundRouter``.
+        * mutable containers - given their own copies so mounts stay isolated.
+        * ``run`` / ``_run_decorators`` - re-derived, because the template's
+          decorated ``run`` is bound to the template instance.
+        * ``_applied_decorators`` - binding-level tracking, must not leak.
         """
         # Create instance without calling __init__ to avoid expensive processing
         cloned = object.__new__(self.__class__)
 
-        # Copy all essential attributes
-        cloned.is_async = self.is_async
-        cloned.path = self.path
-        cloned.methods = list(self.methods)
-        cloned.view_func = self.view_func
-        cloned.api = cast("NinjaAPI", None)  # Will be set during binding
-        cloned.csrf_exempt = self.csrf_exempt
+        # 1. Carry over the full instance state first - prevents silent drops.
+        cloned.__dict__.update(self.__dict__)
 
-        # Copy url_name if it exists
-        if hasattr(self, "url_name"):
-            cloned.url_name = self.url_name
+        # 2. Per-binding runtime state - (re)set when bound to an API.
+        cloned.api = cast("NinjaAPI", None)
 
-        # Copy auth settings
-        cloned.auth_param = self.auth_param
-        cloned.auth_callbacks = list(self.auth_callbacks)
-
-        # Copy throttle settings
-        cloned.throttle_param = self.throttle_param
-        cloned.throttle_objects = list(self.throttle_objects)
-
-        # Copy signature and models (immutable after creation, safe to share)
-        cloned.signature = self.signature
-        cloned.models = self.models
-
-        # Copy streaming attributes
-        cloned.stream_format = self.stream_format
-        cloned.stream_item_model = self.stream_item_model
-
-        # Copy response models (dict copy for isolation)
-        cloned.response_models = dict(self.response_models)
-
-        # Copy metadata
-        cloned.operation_id = self.operation_id
-        cloned.summary = self.summary
-        cloned.description = self.description
+        # 3. Independent copies of mutable containers for isolation.
+        for attr in self._CLONE_COPY_LISTS:
+            cloned.__dict__[attr] = list(getattr(self, attr))
+        for attr in self._CLONE_COPY_DICTS:
+            value = getattr(self, attr)
+            cloned.__dict__[attr] = dict(value) if value else None
         cloned.tags = list(self.tags) if self.tags else None
-        cloned.deprecated = self.deprecated
-        cloned.include_in_schema = self.include_in_schema
-        cloned.openapi_extra = dict(self.openapi_extra) if self.openapi_extra else None
 
-        # Copy export model params
-        cloned.by_alias = self.by_alias
-        cloned.exclude_unset = self.exclude_unset
-        cloned.exclude_defaults = self.exclude_defaults
-        cloned.exclude_none = self.exclude_none
+        # 4. Binding-level decorator tracking must not leak across clones.
+        cloned.__dict__.pop("_applied_decorators", None)
 
-        # Re-apply run decorators (from decorate_view) to the clone's run method
-        # We can't just copy the decorated run because it's bound to the original instance
-        if hasattr(self, "_run_decorators") and self._run_decorators:
+        # 5. Re-derive run + decorate_view decorators. The template's ``run`` is
+        # bound to the template instance, so it can't be copied - rebuild from
+        # the (unbound) class method on the clone.
+        cloned.__dict__.pop("run", None)
+        run_decorators = getattr(self, "_run_decorators", None)
+        if run_decorators:
             cloned._run_decorators = []  # type: ignore[attr-defined]
-            for deco in self._run_decorators:
+            for deco in run_decorators:
                 cloned.run = deco(cloned.run)  # type: ignore
                 cloned._run_decorators.append(deco)  # type: ignore[attr-defined]
 

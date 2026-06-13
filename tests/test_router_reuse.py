@@ -7,13 +7,19 @@ These tests verify that:
 3. Decorators are isolated between mounts
 4. Freeze mechanism works correctly
 5. Operation.clone() copies all attributes
+6. Response/streaming/decorator metadata survives every mount (clone semantics)
 """
+
+from typing import List
 
 import pytest
 
-from ninja import NinjaAPI, Router
+from ninja import NinjaAPI, Router, Schema
+from ninja.decorators import decorate_view
 from ninja.errors import ConfigError
 from ninja.operation import Operation, PathView
+from ninja.pagination import paginate
+from ninja.streaming import JSONL, SSE
 from ninja.testing import TestClient
 
 
@@ -436,6 +442,11 @@ class TestCloneCompleteness:
         EXCLUDED_ATTRIBUTES = {
             "_run_decorators",  # Re-applied during clone, not copied
             "_applied_decorators",  # Router-level decorator tracking
+            # Class-level config tuples that drive clone() itself. They live on
+            # the class (shared by every instance) and are read by clone(), so
+            # there is no per-instance state to copy.
+            "_CLONE_COPY_LISTS",
+            "_CLONE_COPY_DICTS",
         }
 
         # Get all instance attributes from the original operation
@@ -841,3 +852,159 @@ class TestDecorateViewMultipleCalls:
         # Both decorators should be called
         assert "deco1" in calls
         assert "deco2" in calls
+
+
+class TestRouterReuseMetadataPreservation:
+    """
+    Regression tests for reusing a router (mounting it more than once).
+
+    The second (and later) mount must NOT drop response / streaming / decorator
+    metadata. These exercise the full path - OpenAPI schema generation AND
+    runtime - so a future change that makes ``Operation.clone()`` forget
+    ``stream_format``, ``stream_item_model``, ``response_models`` or
+    ``_run_decorators`` fails here instead of silently regressing.
+    """
+
+    @staticmethod
+    def _build_router(counter):
+        router = Router()
+
+        class Item(Schema):
+            name: str
+
+        @router.get("/jsonl", response=JSONL[Item])
+        def jsonl_items(request):
+            for i in range(2):
+                yield {"name": f"item-{i}"}
+
+        @router.get("/sse", response=SSE[Item])
+        def sse_items(request):
+            yield {"name": "sse-0"}
+
+        def counting_decorator(func):
+            def wrapper(*args, **kwargs):
+                counter["hits"] += 1
+                return func(*args, **kwargs)
+
+            return wrapper
+
+        @router.get("/decorated")
+        @decorate_view(counting_decorator)
+        def decorated(request):
+            return {"ok": True}
+
+        @router.get("/paged", response=List[Item])
+        @paginate
+        def paged(request):
+            return [{"name": "a"}, {"name": "b"}]
+
+        return router
+
+    def _mounted_api(self, counter):
+        api = NinjaAPI(urls_namespace="reuse-metadata")
+        router = self._build_router(counter)
+        api.add_router("/first", router, url_name_prefix="first")
+        api.add_router("/second", router, url_name_prefix="second")
+        return api
+
+    def test_schema_identical_across_mounts(self):
+        """OpenAPI for each operation must be identical on both mounts."""
+        api = self._mounted_api({"hits": 0})
+        paths = api.get_openapi_schema(path_prefix="")["paths"]
+
+        for sub in ("/jsonl", "/sse", "/decorated", "/paged"):
+            first = paths[f"/first{sub}"]["get"]
+            second = paths[f"/second{sub}"]["get"]
+            assert first == second, f"schema diverged across mounts for {sub}"
+
+    def test_streaming_metadata_in_schema_on_both_mounts(self):
+        """stream_format drives the response media type - must survive cloning."""
+        api = self._mounted_api({"hits": 0})
+        paths = api.get_openapi_schema(path_prefix="")["paths"]
+
+        for prefix in ("first", "second"):
+            jsonl_content = paths[f"/{prefix}/jsonl"]["get"]["responses"][200][
+                "content"
+            ]
+            assert "application/jsonl" in jsonl_content, prefix
+
+            sse_content = paths[f"/{prefix}/sse"]["get"]["responses"][200]["content"]
+            assert "text/event-stream" in sse_content, prefix
+
+    def test_paginated_response_model_in_schema_on_both_mounts(self):
+        """Paginated response_models + injected query params must survive cloning."""
+        api = self._mounted_api({"hits": 0})
+        paths = api.get_openapi_schema(path_prefix="")["paths"]
+
+        for prefix in ("first", "second"):
+            op = paths[f"/{prefix}/paged"]["get"]
+            param_names = {p["name"] for p in op.get("parameters", [])}
+            assert {"limit", "offset"} <= param_names, prefix
+
+            content = op["responses"][200]["content"]
+            schema = next(iter(content.values()))["schema"]
+            assert schema == {"$ref": "#/components/schemas/PagedItem"}, prefix
+
+    def test_streaming_runtime_identical_across_mounts(self):
+        """Both mounts must actually stream with the right body + content type."""
+        api = self._mounted_api({"hits": 0})
+        client = TestClient(api)
+
+        bodies = {}
+        for prefix in ("first", "second"):
+            r = client.get(f"/{prefix}/jsonl")
+            assert r.status_code == 200
+            assert r["Content-Type"] == "application/jsonl"
+            bodies[prefix] = r.content
+
+            sse = client.get(f"/{prefix}/sse")
+            assert sse.status_code == 200
+            assert sse["Content-Type"] == "text/event-stream"
+            assert sse.content == b'data: {"name": "sse-0"}\n\n'
+
+        assert bodies["first"] == bodies["second"]
+        assert bodies["first"] == b'{"name": "item-0"}\n{"name": "item-1"}\n'
+
+    def test_pagination_runtime_identical_across_mounts(self):
+        api = self._mounted_api({"hits": 0})
+        client = TestClient(api)
+
+        expected = {"items": [{"name": "a"}, {"name": "b"}], "count": 2}
+        for prefix in ("first", "second"):
+            r = client.get(f"/{prefix}/paged")
+            assert r.status_code == 200
+            assert r.json() == expected, prefix
+
+    def test_decorator_runtime_isolated_across_mounts(self):
+        """decorate_view decorators are re-applied per clone - each mount fires once."""
+        counter = {"hits": 0}
+        api = self._mounted_api(counter)
+        client = TestClient(api)
+
+        counter["hits"] = 0
+        assert client.get("/first/decorated").status_code == 200
+        assert counter["hits"] == 1
+
+        assert client.get("/second/decorated").status_code == 200
+        assert counter["hits"] == 2
+
+    def test_clone_carries_streaming_and_response_metadata(self):
+        """
+        Direct clone-level guard. Points straight at clone() if someone reverts
+        to a partial copy that forgets streaming / response metadata.
+        """
+        router = self._build_router({"hits": 0})
+
+        jsonl_op = router.path_operations["/jsonl"].operations[0]
+        clone = jsonl_op.clone()
+        assert clone.stream_format is jsonl_op.stream_format
+        assert clone.stream_item_model is jsonl_op.stream_item_model
+        assert clone.response_models == jsonl_op.response_models
+        assert clone.response_models is not jsonl_op.response_models  # isolated copy
+
+        # response_models was rewritten to the paginated schema during __init__;
+        # the clone must carry that rewritten value, in its own dict.
+        paged_op = router.path_operations["/paged"].operations[0]
+        paged_clone = paged_op.clone()
+        assert paged_clone.response_models == paged_op.response_models
+        assert paged_clone.response_models is not paged_op.response_models
