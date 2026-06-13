@@ -17,6 +17,7 @@ from ninja.params.models import (
     Body,
     File,
     Form,
+    Header as HeaderParam,
     Param,
     Path,
     Query,
@@ -25,7 +26,7 @@ from ninja.params.models import (
     _MultiPartBody,
 )
 from ninja.signature.utils import get_path_param_names, get_typed_signature
-from ninja.utils import is_optional_type
+from ninja.utils import _python_name_to_header, is_optional_type
 
 __all__ = [
     "ViewSignature",
@@ -91,8 +92,9 @@ class ViewSignature:
             # which allows developers to create custom function params
             # inside decorators or other functions
             for p_name, p_type, p_source in view_func._ninja_contribute_args:
+                alias = self._resolve_param_alias(p_name, p_source)
                 self.params.append(
-                    FuncParam(p_name, p_source.alias or p_name, p_source, p_type, False)
+                    FuncParam(p_name, alias, p_source, p_type, False)
                 )
 
         self.models: TModels = self._create_models()
@@ -218,6 +220,22 @@ class ViewSignature:
             else:
                 yield field_name, name
 
+    @staticmethod
+    def _resolve_param_alias(name: str, param_source: Param) -> str:
+        """Resolve the wire-level alias for a parameter.
+
+        For ``Header`` params without an explicit alias the Python parameter
+        name is automatically converted to HTTP header format
+        (e.g. ``user_agent`` → ``User-Agent``) so that OpenAPI docs, runtime
+        look-ups and the test client all see the same name.
+        """
+        if isinstance(param_source, HeaderParam) and not param_source.alias:
+            header_alias = _python_name_to_header(name)
+            param_source.alias = header_alias
+            param_source.validation_alias = header_alias
+            param_source.serialization_alias = header_alias
+        return param_source.alias or name
+
     def _get_param_type(self, name: str, arg: inspect.Parameter) -> FuncParam:
         # _EMPTY = self.signature.empty
         annotation = arg.annotation
@@ -302,8 +320,9 @@ class ViewSignature:
         if default is None and not is_optional_type(annotation):
             annotation = Optional[annotation]
 
+        alias = self._resolve_param_alias(name, param_source)
         return FuncParam(
-            name, param_source.alias or name, param_source, annotation, is_collection
+            name, alias, param_source, annotation, is_collection
         )
 
 

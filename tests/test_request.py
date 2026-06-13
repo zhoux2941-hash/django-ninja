@@ -78,7 +78,7 @@ client = TestClient(router)
                 "detail": [
                     {
                         "type": "missing",
-                        "loc": ["header", "missing"],
+                        "loc": ["header", "Missing"],
                         "msg": "Field required",
                     }
                 ]

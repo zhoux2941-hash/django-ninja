@@ -172,7 +172,7 @@ def test_openapi_schema():
                 "parameters": [
                     {
                         "in": "header",
-                        "name": "h",
+                        "name": "H",
                         "schema": {
                             "default": "some-default",
                             "title": "H",

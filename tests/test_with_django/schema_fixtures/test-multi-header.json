@@ -5,7 +5,7 @@
     "parameters": [
       {
         "in": "header",
-        "name": "i",
+        "name": "I",
         "schema": {
           "title": "I",
           "type": "integer"
@@ -14,7 +14,7 @@
       },
       {
         "in": "header",
-        "name": "s",
+        "name": "S",
         "schema": {
           "title": "S",
           "default": "a-str",

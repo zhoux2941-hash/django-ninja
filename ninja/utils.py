@@ -47,6 +47,20 @@ def is_optional_type(t: Type[Any]) -> bool:
         return False
 
 
+def _python_name_to_header(name: str) -> str:
+    """Convert a Python-style name to HTTP header format.
+
+    Examples::
+
+        user_agent   -> User-Agent
+        content_type -> Content-Type
+        x_api_key    -> X-Api-Key
+        foo2         -> Foo2
+        i            -> I
+    """
+    return "-".join(part.capitalize() for part in name.split("_"))
+
+
 def contribute_operation_callback(
     func: Callable[..., Any], callback: Callable[..., Any]
 ) -> None:
