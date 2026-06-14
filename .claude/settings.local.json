@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cp \"D:\\\\L1\\\\repos\\\\repo-51\\\\ninja\\\\operation.py\" \"D:\\\\L1\\\\my-worktrees\\\\repo-51\\\\qwen-bench-repo-51-qwen-20260614-062421\\\\ninja\\\\operation.py\")",
+      "Bash(cp \"D:\\\\L1\\\\repos\\\\repo-51\\\\tests\\\\test_auth_parity.py\" \"D:\\\\L1\\\\my-worktrees\\\\repo-51\\\\qwen-bench-repo-51-qwen-20260614-062421\\\\tests\\\\test_auth_parity.py\")",
+      "Bash(python -m pytest tests/test_auth_parity.py tests/test_auth.py tests/test_auth_async.py -q --tb=short)"
+    ]
+  }
+}

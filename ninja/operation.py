@@ -4,7 +4,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
-    Coroutine,
     Dict,
     Iterable,
     List,
@@ -48,6 +47,57 @@ if TYPE_CHECKING:
     from ninja import NinjaAPI  # pragma: no cover
 
 __all__ = ["Operation", "PathView", "ResponseObject"]
+
+
+async def _await_coroutine(coro: Any) -> Any:
+    """Await an already-created coroutine object.
+
+    Used to bridge a coroutine obtained from a sync callback into the sync
+    context via ``async_to_sync``, without invoking the callback a second time.
+    """
+    return await coro
+
+
+def _annotate_typeerror_hint(e: Exception) -> Exception:
+    """Add a ``functools.wraps()`` hint to TypeError about missing positional args."""
+    if isinstance(e, TypeError) and "required positional argument" in str(e):
+        msg = "Did you fail to use functools.wraps() in a decorator?"
+        msg = f"{e.args[0]}: {msg}" if e.args else msg
+        e.args = (msg,) + e.args[1:]
+    return e
+
+
+def _invoke_auth_callback_sync(callback: Callable, request: HttpRequest) -> Any:
+    """Invoke an auth callback, bridging async→sync if the result is a coroutine.
+
+    The callback is called exactly once.  If it returns a coroutine (e.g. a
+    sync ``__call__`` that delegates to an async ``authenticate``), the
+    coroutine is awaited via ``async_to_sync(_await_coroutine)`` without
+    re-invoking the callback.
+    """
+    result = callback(request)
+    if inspect.iscoroutine(result):
+        result = async_to_sync(_await_coroutine)(result)
+    return result
+
+
+async def _invoke_auth_callback_async(
+    callback: Callable, request: HttpRequest
+) -> Any:
+    """Invoke an auth callback in an async context.
+
+    Sync callbacks are wrapped with ``sync_to_async`` so that blocking I/O
+    (e.g. Django ORM queries marked ``@async_unsafe``) runs in a thread pool
+    rather than blocking the event loop.  If the result is a coroutine it is
+    awaited directly.
+    """
+    if is_async_callable(callback) or getattr(callback, "is_async", False):
+        result = callback(request)
+    else:
+        result = await sync_to_async(callback)(request)
+    if inspect.iscoroutine(result):
+        result = await result
+    return result
 
 
 class Operation:
@@ -218,11 +268,7 @@ class Operation:
                 return self._stream_response(request, result, temporal_response)
             return self._result_to_response(request, result, temporal_response)
         except Exception as e:
-            if isinstance(e, TypeError) and "required positional argument" in str(e):
-                msg = "Did you fail to use functools.wraps() in a decorator?"
-                msg = f"{e.args[0]}: {msg}" if e.args else msg
-                e.args = (msg,) + e.args[1:]
-            return self.api.on_exception(request, e)
+            return self.api.on_exception(request, _annotate_typeerror_hint(e))
 
     def _validate_stream_item(self, item: Any, request: HttpRequest) -> str:
         """Validate a single stream item and return serialized JSON string."""
@@ -287,7 +333,9 @@ class Operation:
 
     def _run_checks(self, request: HttpRequest) -> Optional[HttpResponse]:
         "Runs security/throttle checks for each operation"
-        # NOTE: if you change anything in this function - do this also in AsyncOperation
+        # NOTE: keep in sync with AsyncOperation._run_checks.
+        # Auth callback invocation logic lives in module-level helpers
+        # (_invoke_auth_callback_sync / _invoke_auth_callback_async).
 
         # Set CSRF exempt status on request so auth handlers can check it
         if self.csrf_exempt:
@@ -311,12 +359,7 @@ class Operation:
     def _run_authentication(self, request: HttpRequest) -> Optional[HttpResponse]:
         for callback in self.auth_callbacks:
             try:
-                if is_async_callable(callback) or getattr(callback, "is_async", False):
-                    result = callback(request)
-                    if inspect.iscoroutine(result):
-                        result = async_to_sync(callback)(request)
-                else:
-                    result = callback(request)
+                result = _invoke_auth_callback_sync(callback, request)
             except Exception as exc:
                 return self.api.on_exception(request, exc)
 
@@ -493,7 +536,7 @@ class AsyncOperation(Operation):
             result = await self.view_func(request, **values)
             return self._result_to_response(request, result, temporal_response)
         except Exception as e:
-            return self.api.on_exception(request, e)
+            return self.api.on_exception(request, _annotate_typeerror_hint(e))
 
     async def _async_stream_response(
         self,
@@ -520,7 +563,9 @@ class AsyncOperation(Operation):
 
     async def _run_checks(self, request: HttpRequest) -> Optional[HttpResponse]:  # type: ignore
         "Runs security/throttle checks for each operation"
-        # NOTE: if you change anything in this function - do this also in Sync Operation
+        # NOTE: keep in sync with Operation._run_checks.
+        # Auth callback invocation logic lives in module-level helpers
+        # (_invoke_auth_callback_sync / _invoke_auth_callback_async).
 
         # Set CSRF exempt status on request so auth handlers can check it
         if self.csrf_exempt:
@@ -543,14 +588,7 @@ class AsyncOperation(Operation):
     async def _run_authentication(self, request: HttpRequest) -> Optional[HttpResponse]:  # type: ignore
         for callback in self.auth_callbacks:
             try:
-                if is_async_callable(callback) or getattr(callback, "is_async", False):
-                    cor: Optional[Coroutine] = callback(request)
-                    if cor is None:
-                        result = None
-                    else:
-                        result = await cor
-                else:
-                    result = await sync_to_async(callback)(request)
+                result = await _invoke_auth_callback_async(callback, request)
             except Exception as exc:
                 return self.api.on_exception(request, exc)
 
