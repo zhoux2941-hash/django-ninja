@@ -40,7 +40,6 @@ class OpenAPISchema(dict):
         self.schemas: DictStrAny = {}
         self.securitySchemes: DictStrAny = {}
         self.all_operation_ids: Set = set()
-        extra_info = api.openapi_extra.get("info", {})
         super().__init__([
             ("openapi", "3.1.0"),
             (
@@ -49,16 +48,19 @@ class OpenAPISchema(dict):
                     "title": api.title,
                     "version": api.version,
                     "description": api.description,
-                    **extra_info,
                 },
             ),
             ("paths", self.get_paths()),
             ("components", self.get_components()),
-            ("servers", api.servers),
+            # list() so the in-place list-merge in deep_dict_update below can never
+            # mutate the shared api.servers (which would make repeated builds diverge)
+            ("servers", list(api.servers)),
         ])
-        for k, v in api.openapi_extra.items():
-            if k not in self:
-                self[k] = v
+        # Apply user-provided openapi_extra with a single, consistent deep-merge rule
+        # so info, servers and any top-level keys are all assembled the same way.
+        # This is the one rule shared by /openapi.json, the docs page and the
+        # export_openapi_schema command.
+        self.deep_dict_update(self, api.openapi_extra)
 
     def get_paths(self) -> DictStrAny:
         result: DictStrAny = {}
@@ -98,9 +100,7 @@ class OpenAPISchema(dict):
                 and isinstance(main_dict[key], dict)
                 and isinstance(update_dict[key], dict)
             ):
-                self.deep_dict_update(
-                    main_dict[key], update_dict[key]
-                )  # pragma: no cover
+                self.deep_dict_update(main_dict[key], update_dict[key])
             elif (
                 key in main_dict
                 and isinstance(main_dict[key], list)
