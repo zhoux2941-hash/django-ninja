@@ -50,6 +50,13 @@ if TYPE_CHECKING:
 __all__ = ["Operation", "PathView", "ResponseObject"]
 
 
+async def _await_coro(coro: Coroutine) -> Any:
+    # Drive an already-created coroutine to completion. Used by the sync auth
+    # path (via async_to_sync) so an async callback is invoked exactly once
+    # instead of being called a second time just to obtain an awaitable.
+    return await coro
+
+
 class Operation:
     def __init__(
         self,
@@ -308,15 +315,33 @@ class Operation:
 
         return None
 
+    def _call_auth(self, callback: Callable, request: HttpRequest) -> Any:
+        """
+        Invoke a single auth callback in the synchronous request path.
+
+        This is the only place sync/async authentication genuinely diverges: a
+        sync request must drive an async callback to completion via
+        ``async_to_sync``. An ``is_async`` callback (e.g. ``HttpBearer`` whose
+        ``authenticate`` is async) has a *sync* ``__call__`` that may early
+        return ``None`` (e.g. a missing header) instead of a coroutine, so the
+        callback is invoked exactly once and its result inspected - rather than
+        calling it a second time through ``async_to_sync``.
+        """
+        if is_async_callable(callback) or getattr(callback, "is_async", False):
+            result = callback(request)
+            if inspect.iscoroutine(result):
+                return async_to_sync(_await_coro)(result)
+            return result
+        return callback(request)
+
     def _run_authentication(self, request: HttpRequest) -> Optional[HttpResponse]:
+        # NOTE: keep this in sync with AsyncOperation._run_authentication - the
+        # two share one resolution contract (callback loop, exception handling,
+        # request.auth binding, AuthenticationError fallback) and differ only in
+        # how a single callback is invoked (_call_auth vs. _async_call_auth).
         for callback in self.auth_callbacks:
             try:
-                if is_async_callable(callback) or getattr(callback, "is_async", False):
-                    result = callback(request)
-                    if inspect.iscoroutine(result):
-                        result = async_to_sync(callback)(request)
-                else:
-                    result = callback(request)
+                result = self._call_auth(callback, request)
             except Exception as exc:
                 return self.api.on_exception(request, exc)
 
@@ -540,17 +565,29 @@ class AsyncOperation(Operation):
 
         return None
 
+    async def _async_call_auth(self, callback: Callable, request: HttpRequest) -> Any:
+        """
+        Invoke a single auth callback in the asynchronous request path.
+
+        Mirror of ``Operation._call_auth``: an async callback is awaited
+        directly (guarding the case where a sync ``__call__`` early returns
+        ``None`` instead of a coroutine), while a purely sync callback is
+        offloaded via ``sync_to_async`` so blocking / async-unsafe work stays
+        off the event loop.
+        """
+        if is_async_callable(callback) or getattr(callback, "is_async", False):
+            result = callback(request)
+            if inspect.iscoroutine(result):
+                return await result
+            return result
+        return await sync_to_async(callback)(request)
+
     async def _run_authentication(self, request: HttpRequest) -> Optional[HttpResponse]:  # type: ignore
+        # NOTE: keep this in sync with Operation._run_authentication - identical
+        # resolution contract; only the per-callback invocation is awaited.
         for callback in self.auth_callbacks:
             try:
-                if is_async_callable(callback) or getattr(callback, "is_async", False):
-                    cor: Optional[Coroutine] = callback(request)
-                    if cor is None:
-                        result = None
-                    else:
-                        result = await cor
-                else:
-                    result = await sync_to_async(callback)(request)
+                result = await self._async_call_auth(callback, request)
             except Exception as exc:
                 return self.api.on_exception(request, exc)
 
