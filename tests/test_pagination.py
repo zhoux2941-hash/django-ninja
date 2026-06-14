@@ -221,7 +221,7 @@ def test_case1():
     response = client.get("/items_1?limit=10").json()
     assert response == {"items": ITEMS[:10], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_1"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_1"]["get"]
     # print(schema)
     assert schema["parameters"] == [
         {
@@ -253,7 +253,7 @@ def test_case2():
     response = client.get("/items_2?limit=10").json()
     assert response == {"items": ITEMS[:10], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_2"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_2"]["get"]
     # print(schema["parameters"])
     assert schema["parameters"] == [
         {
@@ -291,7 +291,7 @@ def test_case3():
     response = client.get("/items_3?skip=5").json()
     assert response == {"items": ITEMS[5:10], "count": "many", "skip": 5}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_3"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_3"]["get"]
     # print(schema)
     assert schema["parameters"] == [
         {
@@ -307,7 +307,7 @@ def test_case4():
     response = client.get("/items_4?page=2").json()
     assert response == {"items": ITEMS[10:20], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_4"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_4"]["get"]
     # print(schema)
     assert schema["parameters"] == [
         {
@@ -337,7 +337,7 @@ def test_case4_page_size():
     response = client.get("/items_4?page=2&page_size=20").json()
     assert response == {"items": ITEMS[20:40], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_4"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_4"]["get"]
     # print(schema)
     assert schema["parameters"] == [
         {
@@ -367,7 +367,7 @@ def test_case4_no_page_param():
     response = client.get("/items_4?page_size=20").json()
     assert response == {"items": ITEMS[0:20], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_4"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_4"]["get"]
     # print(schema)
     assert schema["parameters"] == [
         {
@@ -397,7 +397,7 @@ def test_case4_out_of_range():
     response = client.get("/items_4?page=2&page_size=100").json()
     assert response == {"items": [], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_4"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_4"]["get"]
     # print(schema)
     assert schema["parameters"] == [
         {
@@ -427,7 +427,7 @@ def test_case5_no_kwargs():
     response = client.get("/items_5?page=2").json()
     assert response == {"items": ITEMS[10:20], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_5"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_5"]["get"]
 
     assert schema["parameters"] == [
         {
@@ -458,7 +458,7 @@ def test_case6_pass_param_kwargs():
     response = client.get(f"/items_6?page={page}").json()
     assert response == {"items": [{"page": 11, "page_size": None}], "count": 101}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_6"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_6"]["get"]
 
     assert schema["parameters"] == [
         {
@@ -488,7 +488,7 @@ def test_case7():
     response = client.get("/items_7?skip=10").json()
     assert response == [10, 11, 12, 13, 14]
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_7"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_7"]["get"]
     response = schema["responses"][200]["content"]["application/json"]["schema"]
 
     assert response == {
@@ -516,7 +516,7 @@ def test_case10_max_page_size():
     response = client.get("/items_10?page=2&page_size=30").json()
     assert response == {"items": ITEMS[20:40], "count": 100}
 
-    schema = api.get_openapi_schema()["paths"]["/api/items_10"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_10"]["get"]
 
     assert schema["parameters"] == [
         {
@@ -560,7 +560,7 @@ def test_10_max_limit_set():
     response = new_client.get("/items_10?limit=1000").json()
     assert response == {"items": ITEMS[:1000], "count": 100}
 
-    schema = new_api.get_openapi_schema()["paths"]["/api/items_10"]["get"]
+    schema = new_api.get_openapi_schema()["paths"]["/items_10"]["get"]
     # print(schema)
     assert schema["parameters"] == [
         {
@@ -694,7 +694,7 @@ def test_no_pagination_without_query_params():
     assert result == {"count": 100, "items": ITEMS}
 
     # Check OpenAPI schema - should have no required parameters
-    schema = api.get_openapi_schema()["paths"]["/api/items_no_pagination"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_no_pagination"]["get"]
     params = schema.get("parameters", [])
 
     # If there are any parameters, they should all be optional

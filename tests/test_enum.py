@@ -134,12 +134,12 @@ def test_schema():
         "type": "string",
     }
 
-    book_operation = schema["paths"]["/api/book"]["post"]
+    book_operation = schema["paths"]["/book"]["post"]
     assert book_operation["requestBody"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/Booking"
     }
 
-    search_operation = schema["paths"]["/api/search"]["get"]
+    search_operation = schema["paths"]["/search"]["get"]
     room_param = search_operation["parameters"][0]
     assert room_param == {
         "in": "query",
@@ -152,7 +152,7 @@ def test_schema():
         },
     }
 
-    optional_operation = schema["paths"]["/api/optional"]["get"]
+    optional_operation = schema["paths"]["/optional"]["get"]
     room_param = optional_operation["parameters"][0]
     assert room_param == {
         "in": "query",
@@ -165,7 +165,7 @@ def test_schema():
         "description": "description",
     }
 
-    assert schema["paths"]["/api/new-list"]["get"]["parameters"][0] == {
+    assert schema["paths"]["/new-list"]["get"]["parameters"][0] == {
         "description": "description",
         "in": "query",
         "name": "q",
@@ -187,7 +187,7 @@ def test_optional_get_schema():
     "This tests that enum that is only used in GET operation puts a that enum into schema.components"
     schema = api.get_openapi_schema()
 
-    op = schema["paths"]["/api/optional2"]["get"]
+    op = schema["paths"]["/optional2"]["get"]
     print(op)
     assert op["parameters"][0]["schema"]["anyOf"] == [
         {"$ref": "#/components/schemas/ExtraEnum"},

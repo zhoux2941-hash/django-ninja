@@ -86,7 +86,7 @@ def test_openapi_schema():
     schema = api.get_openapi_schema()["paths"]
     print(schema)
     assert schema == {
-        "/api/multi/{p}": {
+        "/multi/{p}": {
             "post": {
                 "operationId": "test_annotated_multi_op",
                 "summary": "Multi Op",
@@ -144,7 +144,7 @@ def test_openapi_schema():
                 },
             }
         },
-        "/api/query_list": {
+        "/query_list": {
             "post": {
                 "operationId": "test_annotated_query_list",
                 "summary": "Query List",
@@ -165,7 +165,7 @@ def test_openapi_schema():
                 "responses": {200: {"description": "OK"}},
             }
         },
-        "/api/headers": {
+        "/headers": {
             "post": {
                 "operationId": "test_annotated_headers",
                 "summary": "Headers",
@@ -184,7 +184,7 @@ def test_openapi_schema():
                 "responses": {200: {"description": "OK"}},
             }
         },
-        "/api/body": {
+        "/body": {
             "post": {
                 "operationId": "test_annotated_body_op",
                 "summary": "Body Op",

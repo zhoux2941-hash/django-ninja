@@ -88,7 +88,7 @@ def test_schema():
     schema = api.get_openapi_schema()
     methods = []
     for pth in ["/file1", "/file2", "/file3", "/file4"]:
-        method = schema["paths"][f"/api{pth}"]["post"]
+        method = schema["paths"][f"{pth}"]["post"]
         method = method["requestBody"]["content"]["multipart/form-data"]["schema"]
         methods.append(method)
 

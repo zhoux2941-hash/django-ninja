@@ -29,7 +29,7 @@ def test_files():
     assert response.status_code == 200
     assert response.json() == {"title": "hello", "data": "data123"}
 
-    schema = api.get_openapi_schema()["paths"]["/api/str_and_file"]
+    schema = api.get_openapi_schema()["paths"]["/str_and_file"]
     r_body = schema["post"]["requestBody"]
 
     assert r_body == {

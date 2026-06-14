@@ -228,7 +228,7 @@ async def test_async_no_pagination_without_query_params():
     assert result == {"count": 100, "items": ITEMS}
 
     # Check OpenAPI schema - should have no required parameters
-    schema = api.get_openapi_schema()["paths"]["/api/items_no_pagination_async"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/items_no_pagination_async"]["get"]
     params = schema.get("parameters", [])
 
     # If there are any parameters, they should all be optional

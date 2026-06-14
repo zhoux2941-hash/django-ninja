@@ -183,7 +183,7 @@ class TestAsyncHeaders:
 class TestOpenAPISchema:
     def test_jsonl_openapi(self):
         schema = api.get_openapi_schema()
-        path = schema["paths"]["/api/jsonl/items"]["get"]
+        path = schema["paths"]["/jsonl/items"]["get"]
         resp = path["responses"][200]
         assert "application/jsonl" in resp["content"]
         item_schema = resp["content"]["application/jsonl"]["schema"]
@@ -192,7 +192,7 @@ class TestOpenAPISchema:
 
     def test_sse_openapi(self):
         schema = api.get_openapi_schema()
-        path = schema["paths"]["/api/sse/items"]["get"]
+        path = schema["paths"]["/sse/items"]["get"]
         resp = path["responses"][200]
         assert "text/event-stream" in resp["content"]
         sse_schema = resp["content"]["text/event-stream"]["schema"]
@@ -233,7 +233,7 @@ class TestCustomFormat:
 
     def test_custom_openapi(self):
         schema = custom_api.get_openapi_schema()
-        path = schema["paths"]["/api/ndjson/items"]["get"]
+        path = schema["paths"]["/ndjson/items"]["get"]
         resp = path["responses"][200]
         assert "application/x-ndjson" in resp["content"]
 

@@ -42,10 +42,10 @@ client = TestClient(api)
 
 def test_schema():
     schema = api.get_openapi_schema()
-    detail1 = schema["paths"]["/api/descr-union"]["post"]["requestBody"]["content"][
+    detail1 = schema["paths"]["/descr-union"]["post"]["requestBody"]["content"][
         "application/json"
     ]["schema"]
-    detail2 = schema["paths"]["/api/regular-union"]["post"]["requestBody"]["content"][
+    detail2 = schema["paths"]["/regular-union"]["post"]["requestBody"]["content"][
         "application/json"
     ]["schema"]
 

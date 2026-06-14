@@ -577,7 +577,7 @@ class NinjaAPI:
         path_params: Optional[DictStrAny] = None,
     ) -> OpenAPISchema:
         if path_prefix is None:
-            path_prefix = self.get_root_path(path_params or {})
+            path_prefix = ""
         return get_schema(api=self, path_prefix=path_prefix)
 
     def get_openapi_operation_id(self, operation: "Operation") -> str:

@@ -31,7 +31,7 @@ def test_contribute_operation_args():
     api.get("/test")(some_func)
 
     schema = api.get_openapi_schema()
-    assert schema["paths"]["/api/test"]["get"]["parameters"] == [
+    assert schema["paths"]["/test"]["get"]["parameters"] == [
         {
             "in": "query",
             "name": "arg1",

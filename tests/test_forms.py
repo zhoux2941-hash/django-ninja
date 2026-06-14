@@ -34,7 +34,7 @@ def test_form():
 
 def test_schema():
     schema = api.get_openapi_schema()
-    method = schema["paths"]["/api/form"]["post"]
+    method = schema["paths"]["/form"]["post"]
     print(method["requestBody"])
     assert method["requestBody"] == {
         "content": {

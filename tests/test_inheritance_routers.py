@@ -92,11 +92,11 @@ def test_inheritance_responses(path, expected_status, expected_response):
 def test_tags():
     schema = api.get_openapi_schema()
     # print(schema)
-    glob = schema["paths"]["/api/first/endpoint_1"]["get"]
+    glob = schema["paths"]["/first/endpoint_1"]["get"]
     assert glob["tags"] == ["global"]
 
-    e1 = schema["paths"]["/api/first/second/endpoint_1"]["get"]
+    e1 = schema["paths"]["/first/second/endpoint_1"]["get"]
     assert e1["tags"] == ["one"]
 
-    e2 = schema["paths"]["/api/first/second/endpoint_2"]["get"]
+    e2 = schema["paths"]["/first/second/endpoint_2"]["get"]
     assert e2["tags"] == ["two"]

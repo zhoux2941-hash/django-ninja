@@ -39,7 +39,7 @@ client = TestClient(api)
 
 
 def test_for_list_reponse():
-    parameters = api.get_openapi_schema()["paths"]["/api/items"]["get"]["parameters"]
+    parameters = api.get_openapi_schema()["paths"]["/items"]["get"]["parameters"]
     assert parameters == [
         {
             "in": "query",
@@ -71,7 +71,7 @@ def test_for_list_reponse():
 
 
 def test_for_NON_list_reponse():
-    parameters = api.get_openapi_schema()["paths"]["/api/items_nolist"]["get"][
+    parameters = api.get_openapi_schema()["paths"]["/items_nolist"]["get"][
         "parameters"
     ]
     # print(parameters)
@@ -79,7 +79,7 @@ def test_for_NON_list_reponse():
 
 
 def test_extra_pagination_layer_does_not_crash():
-    parameters = api.get_openapi_schema()["paths"]["/api/items_extra_layer"]["get"][
+    parameters = api.get_openapi_schema()["paths"]["/items_extra_layer"]["get"][
         "parameters"
     ]
     assert parameters == [
@@ -112,7 +112,7 @@ def test_extra_pagination_layer_does_not_crash():
 
 
 def test_for_list_with_overridden_pagination_reponse():
-    parameters = api.get_openapi_schema()["paths"]["/api/items_overridden"]["get"][
+    parameters = api.get_openapi_schema()["paths"]["/items_overridden"]["get"][
         "parameters"
     ]
     assert parameters == [

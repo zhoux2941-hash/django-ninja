@@ -123,7 +123,7 @@ def test_request_query_params_using_basemodel():
 
 def test_schema():
     schema = api.get_openapi_schema()
-    params = schema["paths"]["/api/test"]["get"]["parameters"]
+    params = schema["paths"]["/test"]["get"]["parameters"]
     print(params)
     assert params == [
         {

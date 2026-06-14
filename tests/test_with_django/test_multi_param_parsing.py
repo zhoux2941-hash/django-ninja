@@ -85,8 +85,6 @@ def test_validate_test_data():
     ops = router.path_operations
     schema = DjangoTestClient().get("/api/mp/openapi.json").json()
 
-    for path in tuple(schema["paths"]):
-        schema["paths"]["/" + path.split("/", 3)[3]] = schema["paths"].pop(path)
     assert set(ops) == set(
         schema["paths"]
     ), "Expect a test case for each endpoint on the API"

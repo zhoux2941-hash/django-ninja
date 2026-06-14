@@ -325,7 +325,7 @@ def test_cursor_pagination_no_page_size():
 
 def test_cursor_pagination_openapi_schema():
     """Test that cursor pagination generates correct OpenAPI schema."""
-    schema = api.get_openapi_schema()["paths"]["/api/cursor_events"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/cursor_events"]["get"]
 
     parameters = {param["name"]: param for param in schema["parameters"]}
 
@@ -346,7 +346,7 @@ def test_cursor_pagination_openapi_schema():
 
 def test_cursor_pagination_response_schema():
     """Test that cursor pagination generates correct response schema."""
-    schema = api.get_openapi_schema()["paths"]["/api/cursor_events"]["get"]
+    schema = api.get_openapi_schema()["paths"]["/cursor_events"]["get"]
     response_schema = schema["responses"][HTTPStatus.OK]["content"]["application/json"][
         "schema"
     ]

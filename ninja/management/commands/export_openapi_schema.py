@@ -79,10 +79,17 @@ class Command(BaseCommand):
             action="store_true",
             help="ensure_ascii for JSON output",
         )
+        parser.add_argument(
+            "--path-prefix",
+            dest="path_prefix",
+            default="",
+            type=str,
+            help="Path prefix for schema paths (default: empty string)",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         api = self._get_api_instance(options["api"])
-        schema = api.get_openapi_schema()
+        schema = api.get_openapi_schema(path_prefix=options["path_prefix"])
         result = json.dumps(
             schema,
             cls=NinjaJSONEncoder,

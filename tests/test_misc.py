@@ -35,7 +35,7 @@ def test_kwargs():
         pass
 
     schema = api.get_openapi_schema()
-    params = schema["paths"]["/api/"]["get"]["parameters"]
+    params = schema["paths"]["/"]["get"]["parameters"]
     print(params)
     assert params == [  # Only `a` should be here, not kwargs
         {

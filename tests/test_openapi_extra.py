@@ -74,8 +74,8 @@ def test_router_openapi_extra_extends():
 
     schema = api.get_openapi_schema()
 
-    assert len(schema["paths"]["/api/path/{item_id}"]["get"]["parameters"]) == 2
-    assert schema["paths"]["/api/path/{item_id}"]["get"]["parameters"] == [
+    assert len(schema["paths"]["/path/{item_id}"]["get"]["parameters"]) == 2
+    assert schema["paths"]["/path/{item_id}"]["get"]["parameters"] == [
         {
             "in": "path",
             "name": "item_id",

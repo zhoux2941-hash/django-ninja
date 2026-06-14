@@ -17,7 +17,7 @@ def default_home(request: HttpRequest, api: "NinjaAPI", **kwargs: Any) -> NoRetu
 
 
 def openapi_json(request: HttpRequest, api: "NinjaAPI", **kwargs: Any) -> HttpResponse:
-    schema = api.get_openapi_schema(path_params=kwargs)
+    schema = api.get_openapi_schema(path_prefix="")
     return Response(schema)
 
 

@@ -61,11 +61,11 @@ schema = api.get_openapi_schema()
 
 
 def test_schema():
-    op1 = schema["paths"]["/api/operation1"]["get"]
-    op2 = schema["paths"]["/api/operation2"]["get"]
-    op3 = schema["paths"]["/api/operation3"]["get"]
-    op4 = schema["paths"]["/api/operation4"]["get"]
-    op5 = schema["paths"]["/api/operation5"]["get"]
+    op1 = schema["paths"]["/operation1"]["get"]
+    op2 = schema["paths"]["/operation2"]["get"]
+    op3 = schema["paths"]["/operation3"]["get"]
+    op4 = schema["paths"]["/operation4"]["get"]
+    op5 = schema["paths"]["/operation5"]["get"]
 
     assert op1["operationId"] == "my_id"
     assert op2["operationId"] == "test_openapi_params_operation2"
@@ -108,10 +108,10 @@ def test_schema():
 
 def test_not_included():
     assert list(schema["paths"].keys()) == [
-        "/api/operation1",
-        "/api/operation2",
-        "/api/operation3",
-        "/api/operation4",
-        "/api/operation5",
+        "/operation1",
+        "/operation2",
+        "/operation3",
+        "/operation4",
+        "/operation5",
     ]
     # checking that "/not-included" is not there

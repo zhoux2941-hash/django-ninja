@@ -240,7 +240,7 @@ def schema():
 
 
 def test_schema(schema):
-    method = schema["paths"]["/api/test"]["post"]
+    method = schema["paths"]["/test"]["post"]
 
     assert method["requestBody"] == {
         "content": {
@@ -297,7 +297,7 @@ def test_schema(schema):
 
 
 def test_schema_alias(schema):
-    method = schema["paths"]["/api/test-alias"]["post"]
+    method = schema["paths"]["/test-alias"]["post"]
 
     assert method["requestBody"] == {
         "content": {
@@ -341,7 +341,7 @@ def test_schema_alias(schema):
 
 
 def test_schema_list(schema):
-    method_list = schema["paths"]["/api/test_list"]["post"]
+    method_list = schema["paths"]["/test_list"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -409,7 +409,7 @@ def test_schema_list(schema):
 
 
 def test_schema_body(schema):
-    method_list = schema["paths"]["/api/test-body"]["post"]
+    method_list = schema["paths"]["/test-body"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -440,7 +440,7 @@ def test_schema_body(schema):
 
 
 def test_schema_body_schema(schema):
-    method_list = schema["paths"]["/api/test-body-schema"]["post"]
+    method_list = schema["paths"]["/test-body-schema"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -461,7 +461,7 @@ def test_schema_body_schema(schema):
 
 
 def test_schema_path(schema):
-    method_list = schema["paths"]["/api/test-path/{i}/{f}"]["get"]
+    method_list = schema["paths"]["/test-path/{i}/{f}"]["get"]
 
     assert "requestBody" not in method_list
 
@@ -497,7 +497,7 @@ def test_schema_path(schema):
     reason="requires py3.9+ for Annotated[] at the route definition site",
 )
 def test_schema_pathex(schema):
-    method_list = schema["paths"]["/api/test-pathex/{path_ex}"]["get"]
+    method_list = schema["paths"]["/test-pathex/{path_ex}"]["get"]
 
     assert "requestBody" not in method_list
 
@@ -536,7 +536,7 @@ def test_schema_pathex(schema):
 
 
 def test_schema_form(schema):
-    method_list = schema["paths"]["/api/test-form"]["post"]
+    method_list = schema["paths"]["/test-form"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -567,7 +567,7 @@ def test_schema_form(schema):
 
 
 def test_schema_single(schema):
-    method_list = schema["paths"]["/api/test-form-single"]["post"]
+    method_list = schema["paths"]["/test-form-single"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -595,7 +595,7 @@ def test_schema_single(schema):
 
 
 def test_schema_form_body(schema):
-    method_list = schema["paths"]["/api/test-form-body"]["post"]
+    method_list = schema["paths"]["/test-form-body"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -625,7 +625,7 @@ def test_schema_form_body(schema):
 
 
 def test_schema_form_file(schema):
-    method_list = schema["paths"]["/api/test-form-file"]["post"]
+    method_list = schema["paths"]["/test-form-file"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -661,7 +661,7 @@ def test_schema_form_file(schema):
 
 
 def test_schema_body_file(schema):
-    method_list = schema["paths"]["/api/test-body-file"]["post"]
+    method_list = schema["paths"]["/test-body-file"]["post"]
 
     assert method_list["requestBody"] == {
         "content": {
@@ -696,7 +696,7 @@ def test_schema_body_file(schema):
 
 
 def test_schema_title_description(schema):
-    method_list = schema["paths"]["/api/test-title-description/"]["post"]
+    method_list = schema["paths"]["/test-title-description/"]["post"]
 
     assert method_list["summary"] == "Best API Ever"
     assert method_list["tags"] == ["a-tag"]
@@ -756,7 +756,7 @@ def test_schema_title_description(schema):
 
 
 def test_schema_deprecated_example_examples(schema):
-    method_list = schema["paths"]["/api/test-deprecated-example-examples/"]["post"]
+    method_list = schema["paths"]["/test-deprecated-example-examples/"]["post"]
 
     assert method_list["parameters"] == [
         {
@@ -815,7 +815,7 @@ def test_schema_deprecated_example_examples(schema):
 
 
 def test_union_payload_type(schema):
-    method = schema["paths"]["/api/test-union-type"]["post"]
+    method = schema["paths"]["/test-union-type"]["post"]
 
     assert method["requestBody"] == {
         "content": {
@@ -834,7 +834,7 @@ def test_union_payload_type(schema):
 
 
 def test_union_payload_simple(schema):
-    method = schema["paths"]["/api/test-union-type-with-simple"]["post"]
+    method = schema["paths"]["/test-union-type-with-simple"]["post"]
 
     print(method["requestBody"])
     assert method["requestBody"] == {
@@ -858,7 +858,7 @@ def test_union_payload_simple(schema):
     reason="requires Python 3.10 or higher (PEP 604)",
 )
 def test_new_union_payload_type(schema):
-    method = schema["paths"]["/api/test-new-union-type"]["post"]
+    method = schema["paths"]["/test-new-union-type"]["post"]
 
     assert method["requestBody"] == {
         "content": {
@@ -938,7 +938,7 @@ def test_renderer_media_type():
         pass
 
     schema = api.get_openapi_schema()
-    method = schema["paths"]["/api/1"]["get"]
+    method = schema["paths"]["/1"]["get"]
     assert method["responses"] == {
         200: {
             "content": {
@@ -974,7 +974,7 @@ def test_all_paths_rendered():
 
     schema = api.get_openapi_schema()
 
-    expected_result = {"/api/1": ["post", "get"], "/api/1/{param}": ["get", "delete"]}
+    expected_result = {"/1": ["post", "get"], "/1/{param}": ["get", "delete"]}
     result = {p: list(schema["paths"][p].keys()) for p in schema["paths"].keys()}
     assert expected_result == result
 
@@ -1004,7 +1004,7 @@ def test_all_paths_typed_params_rendered():
 
     schema = api.get_openapi_schema()
 
-    expected_result = {"/api/1": ["post", "get"], "/api/1/{param}": ["get", "delete"]}
+    expected_result = {"/1": ["post", "get"], "/1/{param}": ["get", "delete"]}
     result = {p: list(schema["paths"][p].keys()) for p in schema["paths"].keys()}
     assert expected_result == result
 
